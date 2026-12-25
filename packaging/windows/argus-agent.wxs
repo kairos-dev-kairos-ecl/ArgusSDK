@@ -60,7 +60,7 @@
           <CreateFolder>
             <Permission User="Administrators" GenericAll="yes" />
             <Permission User="SYSTEM" GenericAll="yes" />
-            <Permission User="Users" GenericRead="yes" />
+            <Permission User="Users" GenericRead="yes" GenericExecute="yes" />
           </CreateFolder>
           <File Id="agent.yaml" Source="agent.yaml" KeyPath="yes" />
         </Component>

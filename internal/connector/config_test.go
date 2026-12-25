@@ -412,9 +412,21 @@ func TestWatcher_MalformedYAMLKeepsPrevious(t *testing.T) {
 
 	time.Sleep(150 * time.Millisecond)
 
-	// Write malformed YAML (unclosed brace — genuinely invalid) — onChange must NOT fire.
-	if err := os.WriteFile(targetPath, []byte("connectors:\n  - {invalid"), 0o600); err != nil {
-		t.Fatalf("write malformed: %v", err)
+	// Write malformed YAML (unclosed brace — genuinely invalid) atomically so
+	// fsnotify never observes an intermediate truncation; onChange must NOT fire.
+	badTmp, err := os.CreateTemp(filepath.Dir(targetPath), "reload-bad-*.yaml")
+	if err != nil {
+		t.Fatalf("create bad tmp: %v", err)
+	}
+	badTmpPath := badTmp.Name()
+	if _, err := badTmp.WriteString("connectors:\n  - {invalid"); err != nil {
+		badTmp.Close()
+		t.Fatalf("write bad tmp: %v", err)
+	}
+	badTmp.Close()
+	defer os.Remove(badTmpPath)
+	if err := os.Rename(badTmpPath, targetPath); err != nil {
+		t.Fatalf("rename malformed: %v", err)
 	}
 	time.Sleep(300 * time.Millisecond)
 	if len(called) != 0 {

@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -134,6 +135,18 @@ func (w *Watcher) Start(ctx context.Context) {
 			// temp file gets a Create/Rename (depending on fsnotify version).
 			if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) ||
 				event.Has(fsnotify.Rename) || event.Has(fsnotify.Remove) {
+				raw, err := os.ReadFile(w.path)
+				if err != nil {
+					w.logger.Warn("connector watcher: reload failed",
+						zap.String("path", w.path),
+						zap.Error(err))
+					continue
+				}
+				if len(bytes.TrimSpace(raw)) == 0 {
+					w.logger.Debug("connector watcher: ignoring empty or truncated config file",
+						zap.String("path", w.path))
+					continue
+				}
 				cfg, err := LoadConnectorsConfig(w.path)
 				if err != nil {
 					// Malformed YAML or race (Rename/Remove before new file appears):
