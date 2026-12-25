@@ -33,10 +33,12 @@ type ObservabilityConfig struct {
 // business state — readiness is a single atomic flag flipped by the agent once
 // startup completes, and metrics are pulled on demand from statsFn.
 type obsServer struct {
-	srv     *http.Server
-	logger  *zap.Logger
-	ready   atomic.Bool
-	statsFn func() map[string]uint64
+	srv            *http.Server
+	logger         *zap.Logger
+	ready          atomic.Bool
+	statsFn        func() map[string]uint64
+	extraMetricsFn func() string
+	healthFn       func(ctx context.Context) error
 }
 
 // newObsServer builds the observability server bound to addr. statsFn supplies
@@ -79,15 +81,24 @@ func (o *obsServer) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 // handleReadyz reports readiness to receive and deliver signals. It returns 200
 // only after the agent has fully started (all connectors connected); otherwise
 // 503 so load balancers / k8s hold traffic until the agent is wired.
-func (o *obsServer) handleReadyz(w http.ResponseWriter, _ *http.Request) {
+func (o *obsServer) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	if o.ready.Load() {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ready\n"))
+	if !o.ready.Load() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("not ready\n"))
 		return
 	}
-	w.WriteHeader(http.StatusServiceUnavailable)
-	_, _ = w.Write([]byte("not ready\n"))
+	if o.healthFn != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := o.healthFn(ctx); err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("not ready\n"))
+			return
+		}
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ready\n"))
 }
 
 // handleMetrics renders the dispatcher counters in the Prometheus text
@@ -98,9 +109,13 @@ func (o *obsServer) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	if o.statsFn != nil {
 		stats = o.statsFn()
 	}
+	body := encodeMetrics(stats)
+	if o.extraMetricsFn != nil {
+		body += o.extraMetricsFn()
+	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(encodeMetrics(stats)))
+	_, _ = w.Write([]byte(body))
 }
 
 // metricHelp documents each dispatcher counter for the # HELP line.

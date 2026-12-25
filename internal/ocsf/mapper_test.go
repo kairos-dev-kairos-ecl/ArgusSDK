@@ -272,15 +272,12 @@ func TestMap_HTTPActivity(t *testing.T) {
 	if ev.HttpRequest == nil {
 		t.Fatal("HttpRequest is nil")
 	}
-	// No context → URL must be empty, never mislabeled as s.Category.
-	if ev.HttpRequest.URL != "" {
-		t.Errorf("HttpRequest.URL = %q, want empty string for no-context signal (must not use s.Category)", ev.HttpRequest.URL)
+	// No context → URL must be nil, never mislabeled as s.Category.
+	if ev.HttpRequest.URL != nil {
+		t.Errorf("HttpRequest.URL = %+v, want nil for no-context signal (must not use s.Category)", ev.HttpRequest.URL)
 	}
-	if ev.HttpRequest.URL == s.Category {
-		t.Errorf("HttpRequest.URL == s.Category %q; URL must never be the signal category", s.Category)
-	}
-	if ev.HttpRequest.Method == "" {
-		t.Error("HttpRequest.Method is empty")
+	if ev.HttpRequest.HttpMethod == "" {
+		t.Error("HttpRequest.HttpMethod is empty")
 	}
 	if ev.HttpResponse == nil {
 		t.Fatal("HttpResponse is nil")
@@ -371,11 +368,11 @@ func TestMap_ContextJSON_RoundTrip(t *testing.T) {
 	if ev.HttpRequest == nil {
 		t.Fatal("HttpRequest is nil")
 	}
-	if ev.HttpRequest.URL != "https://api.example.com" {
-		t.Errorf("HttpRequest.URL = %q, want %q", ev.HttpRequest.URL, "https://api.example.com")
+	if ev.HttpRequest.URL == nil || ev.HttpRequest.URL.URLString != "https://api.example.com" {
+		t.Errorf("HttpRequest.URL = %+v, want URLString=%q", ev.HttpRequest.URL, "https://api.example.com")
 	}
-	if ev.HttpRequest.Method != "GET" {
-		t.Errorf("HttpRequest.Method = %q, want %q", ev.HttpRequest.Method, "GET")
+	if ev.HttpRequest.HttpMethod != "GET" {
+		t.Errorf("HttpRequest.HttpMethod = %q, want %q", ev.HttpRequest.HttpMethod, "GET")
 	}
 	if ev.HttpResponse == nil {
 		t.Fatal("HttpResponse is nil")
@@ -540,31 +537,32 @@ func TestMap_InjectedClockIsDeterministic(t *testing.T) {
 		t.Fatalf("second Map() error = %v", err)
 	}
 
-	if !ev1.Metadata.LoggedTime.Equal(fixedTime) {
-		t.Errorf("ev1.Metadata.LoggedTime = %v, want %v", ev1.Metadata.LoggedTime, fixedTime)
+	wantMs := fixedTime.UnixMilli()
+	if ev1.Metadata.LoggedTime != wantMs {
+		t.Errorf("ev1.Metadata.LoggedTime = %d, want %d", ev1.Metadata.LoggedTime, wantMs)
 	}
-	if !ev2.Metadata.LoggedTime.Equal(fixedTime) {
-		t.Errorf("ev2.Metadata.LoggedTime = %v, want %v", ev2.Metadata.LoggedTime, fixedTime)
+	if ev2.Metadata.LoggedTime != wantMs {
+		t.Errorf("ev2.Metadata.LoggedTime = %d, want %d", ev2.Metadata.LoggedTime, wantMs)
 	}
-	if !ev1.Metadata.LoggedTime.Equal(ev2.Metadata.LoggedTime) {
-		t.Errorf("LoggedTime is non-deterministic: %v != %v", ev1.Metadata.LoggedTime, ev2.Metadata.LoggedTime)
+	if ev1.Metadata.LoggedTime != ev2.Metadata.LoggedTime {
+		t.Errorf("LoggedTime is non-deterministic: %d != %d", ev1.Metadata.LoggedTime, ev2.Metadata.LoggedTime)
 	}
 }
 
 // TestNewMapper_DefaultClockIsRealTime verifies that NewMapper (the public constructor)
 // still produces a LoggedTime close to time.Now() — the default path is unchanged.
 func TestNewMapper_DefaultClockIsRealTime(t *testing.T) {
-	before := time.Now().UTC()
+	before := time.Now().UTC().UnixMilli()
 	m := NewMapper("1.0.0", "test-host")
 	s := newMinimalSignal(signal.L3Tokenizer)
 	ev, err := m.Map(s)
 	if err != nil {
 		t.Fatalf("Map() error = %v", err)
 	}
-	after := time.Now().UTC()
+	after := time.Now().UTC().UnixMilli()
 
-	if ev.Metadata.LoggedTime.Before(before) || ev.Metadata.LoggedTime.After(after) {
-		t.Errorf("LoggedTime %v is outside real-time window [%v, %v]", ev.Metadata.LoggedTime, before, after)
+	if ev.Metadata.LoggedTime < before || ev.Metadata.LoggedTime > after {
+		t.Errorf("LoggedTime %d is outside real-time window [%d, %d]", ev.Metadata.LoggedTime, before, after)
 	}
 }
 
@@ -572,7 +570,7 @@ func TestNewMapper_DefaultClockIsRealTime(t *testing.T) {
 // R-71: Additional fidelity tests for new first-class objects + honest URL
 // ---------------------------------------------------------------------------
 
-// TestMap_HTTP_URLFromContext verifies that a context url key is used as http_request.url.
+// TestMap_HTTP_URLFromContext verifies that a context url key is parsed into URLObject.
 func TestMap_HTTP_URLFromContext(t *testing.T) {
 	m := newTestMapper()
 	s := newMinimalSignal(signal.L9APIGateway)
@@ -585,13 +583,25 @@ func TestMap_HTTP_URLFromContext(t *testing.T) {
 	if ev.HttpRequest == nil {
 		t.Fatal("HttpRequest is nil")
 	}
-	if ev.HttpRequest.URL != "https://api.example.com/v1/chat" {
-		t.Errorf("HttpRequest.URL = %q, want %q", ev.HttpRequest.URL, "https://api.example.com/v1/chat")
+	if ev.HttpRequest.URL == nil {
+		t.Fatal("HttpRequest.URL is nil")
+	}
+	if ev.HttpRequest.URL.URLString != "https://api.example.com/v1/chat" {
+		t.Errorf("HttpRequest.URL.URLString = %q, want %q", ev.HttpRequest.URL.URLString, "https://api.example.com/v1/chat")
+	}
+	if ev.HttpRequest.URL.Hostname != "api.example.com" {
+		t.Errorf("HttpRequest.URL.Hostname = %q, want %q", ev.HttpRequest.URL.Hostname, "api.example.com")
+	}
+	if ev.HttpRequest.URL.Scheme != "https" {
+		t.Errorf("HttpRequest.URL.Scheme = %q, want %q", ev.HttpRequest.URL.Scheme, "https")
+	}
+	if ev.HttpRequest.URL.Path != "/v1/chat" {
+		t.Errorf("HttpRequest.URL.Path = %q, want %q", ev.HttpRequest.URL.Path, "/v1/chat")
 	}
 }
 
 // TestMap_HTTP_URLNotCategoryWhenAbsent verifies that when no url/target/path is
-// in context, http_request.url is "" — not s.Category.
+// in context, http_request.url is nil — not s.Category.
 func TestMap_HTTP_URLNotCategoryWhenAbsent(t *testing.T) {
 	m := newTestMapper()
 	s := newMinimalSignal(signal.L9APIGateway)
@@ -604,11 +614,8 @@ func TestMap_HTTP_URLNotCategoryWhenAbsent(t *testing.T) {
 	if ev.HttpRequest == nil {
 		t.Fatal("HttpRequest is nil")
 	}
-	if ev.HttpRequest.URL == s.Category {
-		t.Errorf("HttpRequest.URL == s.Category %q; URL must never be the signal category", s.Category)
-	}
-	if ev.HttpRequest.URL != "" {
-		t.Errorf("HttpRequest.URL = %q, want empty string when no context URL is derivable", ev.HttpRequest.URL)
+	if ev.HttpRequest.URL != nil {
+		t.Errorf("HttpRequest.URL = %+v, want nil when no context URL is derivable", ev.HttpRequest.URL)
 	}
 }
 
@@ -641,5 +648,150 @@ func TestMap_Datastore_DatabucketOmittedWhenAbsent(t *testing.T) {
 	}
 	if ev.Databucket != nil {
 		t.Errorf("Databucket should be nil when no vector_index in context, got %+v", ev.Databucket)
+	}
+}
+
+// TestMap_EUC_AIAccess verifies that euc.ai_access maps to ClassDNSActivity (4003),
+// activity_id=1, ActivityName="Query", and populates query, dst_endpoint, actor.process, actor.user.
+func TestMap_EUC_AIAccess(t *testing.T) {
+	m := newTestMapper()
+	s := newMinimalSignal(signal.L9APIGateway)
+	s.Category = "euc.ai_access"
+	s.ContextJSON = []byte(`{"connected_host":"api.anthropic.com","process_name":"claude.exe","username":"alice"}`)
+
+	ev, err := m.Map(s)
+	if err != nil {
+		t.Fatalf("Map() error = %v", err)
+	}
+	if ev.ClassUID != ClassDNSActivity {
+		t.Errorf("ClassUID = %d, want %d (ClassDNSActivity)", ev.ClassUID, ClassDNSActivity)
+	}
+	if ev.CategoryUID != 4 {
+		t.Errorf("CategoryUID = %d, want 4", ev.CategoryUID)
+	}
+	if ev.ActivityID != 1 {
+		t.Errorf("ActivityID = %d, want 1", ev.ActivityID)
+	}
+	if ev.ActivityName != "Query" {
+		t.Errorf("ActivityName = %q, want %q", ev.ActivityName, "Query")
+	}
+	if ev.TypeUID != 400301 {
+		t.Errorf("TypeUID = %d, want 400301", ev.TypeUID)
+	}
+	if ev.Query == nil || ev.Query.Hostname != "api.anthropic.com" {
+		t.Errorf("Query = %+v, want Hostname=api.anthropic.com", ev.Query)
+	}
+	if ev.DstEndpoint == nil || ev.DstEndpoint.Hostname != "api.anthropic.com" {
+		t.Errorf("DstEndpoint = %+v, want Hostname=api.anthropic.com", ev.DstEndpoint)
+	}
+	if ev.Actor == nil || ev.Actor.Process == nil || ev.Actor.Process.Name != "claude.exe" {
+		t.Errorf("Actor.Process = %+v, want Name=claude.exe", ev.Actor)
+	}
+	if ev.Actor == nil || ev.Actor.User == nil || ev.Actor.User.Name != "alice" {
+		t.Errorf("Actor.User = %+v, want Name=alice", ev.Actor)
+	}
+}
+
+// TestMap_EUC_LocalInference verifies that euc.local_inference maps to ClassNetworkActivity (4001),
+// activity_id=1, ActivityName="Open", and populates dst_endpoint, actor.process, actor.user.
+func TestMap_EUC_LocalInference(t *testing.T) {
+	m := newTestMapper()
+	s := newMinimalSignal(signal.L9APIGateway)
+	s.Category = "euc.local_inference"
+	s.ContextJSON = []byte(`{"connected_host":"127.0.0.1","local_port":11434,"process_name":"ollama","username":"bob"}`)
+
+	ev, err := m.Map(s)
+	if err != nil {
+		t.Fatalf("Map() error = %v", err)
+	}
+	if ev.ClassUID != ClassNetworkActivity {
+		t.Errorf("ClassUID = %d, want %d (ClassNetworkActivity)", ev.ClassUID, ClassNetworkActivity)
+	}
+	if ev.CategoryUID != 4 {
+		t.Errorf("CategoryUID = %d, want 4", ev.CategoryUID)
+	}
+	if ev.ActivityID != 1 {
+		t.Errorf("ActivityID = %d, want 1", ev.ActivityID)
+	}
+	if ev.ActivityName != "Open" {
+		t.Errorf("ActivityName = %q, want %q", ev.ActivityName, "Open")
+	}
+	if ev.TypeUID != 400101 {
+		t.Errorf("TypeUID = %d, want 400101", ev.TypeUID)
+	}
+	if ev.DstEndpoint == nil || ev.DstEndpoint.IP != "127.0.0.1" || ev.DstEndpoint.Port != 11434 {
+		t.Errorf("DstEndpoint = %+v, want IP=127.0.0.1 Port=11434", ev.DstEndpoint)
+	}
+	if ev.Actor == nil || ev.Actor.Process == nil || ev.Actor.Process.Name != "ollama" {
+		t.Errorf("Actor.Process = %+v, want Name=ollama", ev.Actor)
+	}
+	if ev.Actor == nil || ev.Actor.User == nil || ev.Actor.User.Name != "bob" {
+		t.Errorf("Actor.User = %+v, want Name=bob", ev.Actor)
+	}
+}
+
+// TestMap_ProfilesAndSystemRequiredObjects verifies metadata.profiles, ev.Process on 1004/1005,
+// ev.Module on 1005, and endpoint fallback to "unknown" when AppID == "".
+func TestMap_ProfilesAndSystemRequiredObjects(t *testing.T) {
+	m := newTestMapper()
+
+	// 1004 Memory Activity
+	s1004 := newMinimalSignal(signal.L1Hardware)
+	ev1004, err := m.Map(s1004)
+	if err != nil {
+		t.Fatalf("Map(L1Hardware) error = %v", err)
+	}
+	if len(ev1004.Metadata.Profiles) != 2 || ev1004.Metadata.Profiles[0] != "host" || ev1004.Metadata.Profiles[1] != "security_control" {
+		t.Errorf("1004 Profiles = %v, want [host security_control]", ev1004.Metadata.Profiles)
+	}
+	if ev1004.Process == nil || ev1004.Process.Name != "argus-agent" {
+		t.Errorf("1004 Process = %+v, want Name=argus-agent", ev1004.Process)
+	}
+
+	// 1005 Module Activity
+	s1005 := newMinimalSignal(signal.L2ModelWeights)
+	ev1005, err := m.Map(s1005)
+	if err != nil {
+		t.Fatalf("Map(L2ModelWeights) error = %v", err)
+	}
+	if len(ev1005.Metadata.Profiles) != 2 || ev1005.Metadata.Profiles[0] != "host" || ev1005.Metadata.Profiles[1] != "security_control" {
+		t.Errorf("1005 Profiles = %v, want [host security_control]", ev1005.Metadata.Profiles)
+	}
+	if ev1005.Process == nil || ev1005.Process.Name != "argus-agent" {
+		t.Errorf("1005 Process = %+v, want Name=argus-agent", ev1005.Process)
+	}
+	if ev1005.Module == nil || ev1005.Module.Name != s1005.Category {
+		t.Errorf("1005 Module = %+v, want Name=%q", ev1005.Module, s1005.Category)
+	}
+
+	// 2004 Detection Finding
+	s2004 := newMinimalSignal(signal.L6Safety)
+	ev2004, err := m.Map(s2004)
+	if err != nil {
+		t.Fatalf("Map(L6Safety) error = %v", err)
+	}
+	if len(ev2004.Metadata.Profiles) != 1 || ev2004.Metadata.Profiles[0] != "security_control" {
+		t.Errorf("2004 Profiles = %v, want [security_control]", ev2004.Metadata.Profiles)
+	}
+
+	// Empty AppID fallback to "unknown"
+	sEmptyApp := newMinimalSignal(signal.L3Tokenizer)
+	sEmptyApp.AppID = ""
+	evEmptyApp, err := m.Map(sEmptyApp)
+	if err != nil {
+		t.Fatalf("Map(L3Tokenizer) error = %v", err)
+	}
+	if evEmptyApp.SrcEndpoint == nil || evEmptyApp.SrcEndpoint.SvcName != "unknown" {
+		t.Errorf("SrcEndpoint = %+v, want SvcName=unknown", evEmptyApp.SrcEndpoint)
+	}
+
+	sEmptyHTTP := newMinimalSignal(signal.L9APIGateway)
+	sEmptyHTTP.AppID = ""
+	evEmptyHTTP, err := m.Map(sEmptyHTTP)
+	if err != nil {
+		t.Fatalf("Map(L9APIGateway) error = %v", err)
+	}
+	if evEmptyHTTP.DstEndpoint == nil || evEmptyHTTP.DstEndpoint.SvcName != "unknown" {
+		t.Errorf("DstEndpoint = %+v, want SvcName=unknown", evEmptyHTTP.DstEndpoint)
 	}
 }

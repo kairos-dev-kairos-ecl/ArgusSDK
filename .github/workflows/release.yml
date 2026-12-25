@@ -1,12 +1,14 @@
 name: release
 
-# Tag a release to build and publish the Windows artifacts:
-#   git tag v1.2.0 && git push origin v1.2.0
+# Tag a release to build and publish Windows, Linux, and macOS artifacts:
+#   git tag v1.3.0 && git push origin v1.3.0
 #
-# Scope: Windows only. Linux/macOS detection is unverified and intentionally not
-# published yet (see README "Capabilities"). The "goreleaser" job publishes the
-# Windows archive + a cosign-signed checksums file with SLSA provenance; the
-# "windows-installer" job builds, signs, and uploads the MSI.
+# - goreleaser: Windows (.zip), Linux (.tar.gz, .deb, .rpm), macOS (.tar.gz)
+#   + cosign-signed checksums + SLSA provenance.
+# - windows-installer: builds Windows MSI via WiX + cosign blob signature.
+# - macos-installer: builds unsigned macOS .pkg via pkgbuild + cosign blob
+#   signature (add Apple Developer ID productsign + notarytool later to remove
+#   Gatekeeper prompts).
 #
 # Trust stack is fully FREE: Sigstore cosign keyless signing + GitHub SLSA
 # provenance, via the workflow's OIDC identity (no certificates).
@@ -48,6 +50,9 @@ jobs:
         with:
           subject-path: |
             dist/*.zip
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
             dist/checksums.txt
 
   windows-installer:
@@ -98,5 +103,70 @@ jobs:
           $msi = (Get-ChildItem argus-agent_*_windows_amd64.msi | Select-Object -First 1).Name
           cosign sign-blob --yes --output-signature "$msi.sig" --output-certificate "$msi.pem" "$msi"
           gh release upload ${{ github.ref_name }} "$msi" "$msi.sig" "$msi.pem" --repo ${{ github.repository }} --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  macos-installer:
+    runs-on: macos-latest
+    needs: goreleaser
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download macOS archives from the draft release
+        run: gh release download ${{ github.ref_name }} --repo ${{ github.repository }} -p "argus-agent_*_darwin_*.tar.gz" -D dl
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Build unsigned macOS .pkg installers and sign with cosign
+        run: |
+          set -euo pipefail
+          v="${GITHUB_REF_NAME#v}"
+          for arch in amd64 arm64; do
+            tarball=$(ls dl/argus-agent_*_darwin_${arch}.tar.gz | head -n 1)
+            stage="stage-${arch}"
+            root="${stage}/root"
+            scripts="${stage}/scripts"
+            mkdir -p "${root}/usr/local/bin" "${root}/etc/argus-agent" "${root}/Library/LaunchDaemons" "${scripts}"
+            tar -xzf "${tarball}" -C "${stage}"
+            install -m 0755 "${stage}/argus-agent" "${root}/usr/local/bin/argus-agent"
+            install -m 0644 config/agent.default.yaml "${root}/etc/argus-agent/agent.example.default.yaml"
+            install -m 0644 config/agent.example.yaml "${root}/etc/argus-agent/agent.example.yaml"
+            install -m 0644 packaging/launchd/org.kairos-foundation.argus-agent.plist "${root}/Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist"
+
+            cat > "${scripts}/postinstall" <<'EOF'
+          #!/bin/sh
+          set -e
+          if ! id -u _argus-agent >/dev/null 2>&1; then
+              NEXT_UID=450
+              while dscl . -list /Users UniqueID | awk '{print $2}' | grep -qx "$NEXT_UID"; do
+                  NEXT_UID=$((NEXT_UID + 1))
+              done
+              dscl . -create /Users/_argus-agent
+              dscl . -create /Users/_argus-agent UserShell /usr/bin/false
+              dscl . -create /Users/_argus-agent RealName "Argus SDK Agent"
+              dscl . -create /Users/_argus-agent UniqueID "$NEXT_UID"
+              dscl . -create /Users/_argus-agent PrimaryGroupID 20
+              dscl . -create /Users/_argus-agent NFSHomeDirectory /var/lib/argus-agent
+          fi
+          if [ ! -f /etc/argus-agent/agent.yaml ]; then
+              cp /etc/argus-agent/agent.example.default.yaml /etc/argus-agent/agent.yaml
+              chmod 0640 /etc/argus-agent/agent.yaml
+          fi
+          mkdir -p /var/lib/argus-agent /var/log/argus-agent
+          chown -R _argus-agent:staff /var/lib/argus-agent /var/log/argus-agent
+          launchctl unload /Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist 2>/dev/null || true
+          launchctl load -w /Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist || true
+          EOF
+            chmod 0755 "${scripts}/postinstall"
+
+            pkg="argus-agent_${v}_darwin_${arch}.pkg"
+            # Note: Apple Developer Program productsign + notarytool can be added here later to clear Gatekeeper.
+            pkgbuild --root "${root}" --scripts "${scripts}" --identifier org.kairos-foundation.argus-agent --version "${v}" "${pkg}"
+            cosign sign-blob --yes --output-signature "${pkg}.sig" --output-certificate "${pkg}.pem" "${pkg}"
+            gh release upload "${GITHUB_REF_NAME}" "${pkg}" "${pkg}.sig" "${pkg}.pem" --repo "${GITHUB_REPOSITORY}" --clobber
+          done
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

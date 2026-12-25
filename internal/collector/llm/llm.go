@@ -6,7 +6,9 @@ package llm
 
 import (
 	"context"
+	"fmt"
 	"net"
+	"os"
 	"runtime"
 	"sync"
 
@@ -38,10 +40,11 @@ type Config struct {
 // Collector accepts signal batches from Python/TypeScript instrumentation libs
 // over a local gRPC listener and pushes them onto the shared ingest channel.
 type Collector struct {
-	cfg    Config
-	server *grpc.Server
-	lis    net.Listener
-	once   sync.Once
+	cfg     Config
+	server  *grpc.Server
+	lis     net.Listener
+	unixLis net.Listener
+	once    sync.Once
 }
 
 // New creates an LLM collector. Call Start to begin accepting signals.
@@ -86,10 +89,17 @@ func (c *Collector) startOnListener(ctx context.Context, lis net.Listener, out c
 
 	// Also listen on Unix socket when configured and not on Windows.
 	if c.cfg.UnixSocket != "" && runtime.GOOS != "windows" {
+		_ = os.Remove(c.cfg.UnixSocket)
 		unixLis, err := net.Listen("unix", c.cfg.UnixSocket)
 		if err != nil {
 			return err
 		}
+		if err := os.Chmod(c.cfg.UnixSocket, 0660); err != nil {
+			_ = unixLis.Close()
+			_ = os.Remove(c.cfg.UnixSocket)
+			return err
+		}
+		c.unixLis = unixLis
 		go srv.Serve(unixLis) //nolint:errcheck
 	}
 
@@ -104,10 +114,10 @@ func (c *Collector) startOnListener(ctx context.Context, lis net.Listener, out c
 	return nil
 }
 
-// Health returns nil if the gRPC server has been started.
+// Health returns nil if the gRPC server has been started, or an error otherwise.
 func (c *Collector) Health(_ context.Context) error {
 	if c.server == nil {
-		return nil
+		return fmt.Errorf("llm_grpc: server not started")
 	}
 	return nil
 }
@@ -118,6 +128,12 @@ func (c *Collector) Close() error {
 	c.once.Do(func() {
 		if c.server != nil {
 			c.server.GracefulStop()
+		}
+		if c.unixLis != nil {
+			_ = c.unixLis.Close()
+		}
+		if c.cfg.UnixSocket != "" && runtime.GOOS != "windows" {
+			_ = os.Remove(c.cfg.UnixSocket)
 		}
 	})
 	return nil
@@ -171,6 +187,7 @@ func (s *ingestServer) IngestBatch(ctx context.Context, req *sdkv1.SignalBatch) 
 		select {
 		case s.out <- batch:
 		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
 

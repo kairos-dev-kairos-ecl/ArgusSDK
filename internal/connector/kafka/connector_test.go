@@ -67,6 +67,22 @@ func TestKafkaConnector_ConnectNoBrokers(t *testing.T) {
 	}
 }
 
+// TestKafkaConnector_ConnectNoTopic verifies that Connect() fails with a meaningful
+// error when Topic is empty.
+func TestKafkaConnector_ConnectNoTopic(t *testing.T) {
+	c := kafka.New(kafka.Config{
+		Brokers: []string{"localhost:9092"},
+		// Topic intentionally empty
+	})
+	err := c.Connect(context.Background())
+	if err == nil {
+		t.Fatal("Connect() with empty Topic should return an error, got nil")
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "topic") {
+		t.Errorf("Connect() error = %q, want error containing 'topic'", err.Error())
+	}
+}
+
 // TestKafkaConnector_SendMarshalOCSF verifies that Send() produces valid OCSF JSON
 // containing "class_uid" for a UseOCSF=true batch.
 // This test uses a real franz-go client pointed at a non-existent broker, so it
@@ -317,5 +333,29 @@ func TestKafkaConnector_Integration(t *testing.T) {
 	// Verify Health() after successful Send.
 	if err := c.Health(ctx); err != nil {
 		t.Errorf("Health() after Send error: %v", err)
+	}
+}
+
+func TestKafkaConnector_CompressionCodecs(t *testing.T) {
+	validCodecs := []string{"", "snappy", "gzip", "lz4", "zstd", "none"}
+	for _, codec := range validCodecs {
+		c := kafka.New(kafka.Config{
+			Brokers:          []string{"localhost:19092"},
+			Topic:            "test-topic",
+			CompressionCodec: codec,
+		})
+		if err := c.Connect(context.Background()); err != nil {
+			t.Errorf("Connect() with valid codec %q returned error: %v", codec, err)
+		}
+		_ = c.Close()
+	}
+
+	cBad := kafka.New(kafka.Config{
+		Brokers:          []string{"localhost:19092"},
+		Topic:            "test-topic",
+		CompressionCodec: "brotli",
+	})
+	if err := cBad.Connect(context.Background()); err == nil {
+		t.Fatal("Connect() with unknown codec 'brotli' should return error, got nil")
 	}
 }

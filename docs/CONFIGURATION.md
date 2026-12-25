@@ -38,6 +38,7 @@ to your config); the safe local-mode default is `agent.default.yaml`.
 ingest:
   listen:
     grpc: "127.0.0.1:5002"   # where instrumentation libraries send signals
+    otlp: "127.0.0.1:4318"   # OTLP/HTTP JSON POST /v1/traces for GenAI & MCP spans
   euc:
     # Cloud AI services to flag, matched against the hostname seen in DNS queries.
     # A built-in catalog (OpenAI, Anthropic, Gemini, Copilot, Cursor,
@@ -53,9 +54,10 @@ ingest:
       - 8000
 ```
 
-A detection becomes an OCSF event with `category: euc.ai_access` (cloud) or
-`euc.local_inference` (local), including the matched host/port and the process
-name where available.
+A detection becomes an OCSF v1.3.0 event: `4003 DNS Activity` for
+`euc.ai_access`, `4001 Network Activity` for `euc.local_inference`, `6003 API Activity`
+for `mcp.*` and `agent.*` tool calls, and `4002 HTTP Activity` for LLM gateway calls,
+including the matched host/port and the process name where available.
 
 ## Defining where detections go — `outputs[]`
 
@@ -84,7 +86,7 @@ Supported `type` values and their keys:
 | `kafka` | comma-separated brokers | `topic`; `auth.sasl_mechanism`/`sasl_username`/`sasl_password` |
 | `splunk_hec` | HEC URL | `auth.token`; `index`, `source`, `sourcetype` |
 | `elastic` | Elasticsearch URL | `auth.api_key`; `index` |
-| `syslog` | `host:port` | `transport` (`udp`\|`tcp`\|`tls`) |
+| `syslog` | `host:port` | `transport` (`udp`\|`tcp`\|`tls`), `rfc5424` (`true`\|`false`) |
 
 Secrets should come from `ARGUS_SDK_*` environment variables (referenced as
 `${...}`) rather than being written in the file.

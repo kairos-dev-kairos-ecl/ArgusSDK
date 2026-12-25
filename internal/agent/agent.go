@@ -5,8 +5,11 @@ package agent
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -18,6 +21,7 @@ import (
 	"github.com/kairos-dev-kairos-ecl/ArgusSDK/internal/collector"
 	"github.com/kairos-dev-kairos-ecl/ArgusSDK/internal/collector/euc"
 	"github.com/kairos-dev-kairos-ecl/ArgusSDK/internal/collector/llm"
+	"github.com/kairos-dev-kairos-ecl/ArgusSDK/internal/collector/otlp"
 	"github.com/kairos-dev-kairos-ecl/ArgusSDK/internal/connector"
 	"github.com/kairos-dev-kairos-ecl/ArgusSDK/internal/connector/factory"
 	"github.com/kairos-dev-kairos-ecl/ArgusSDK/internal/secrets"
@@ -69,6 +73,7 @@ type IngestConfig struct {
 type ListenConfig struct {
 	GRPC string `mapstructure:"grpc"`
 	Unix string `mapstructure:"unix"`
+	OTLP string `mapstructure:"otlp"`
 }
 
 // EUCConfig drives the Shadow AI watch list. Both fields are hot-reloadable via
@@ -250,6 +255,11 @@ func (a *Agent) start(ctx context.Context) error {
 		zap.String("mode", a.cfg.Agent.Mode),
 		zap.String("instance_name", a.cfg.Agent.InstanceName))
 
+	// 0. Expand ${VAR} environment variable references in auth fields.
+	a.cfg.Auth.InstallToken = expandEnvRefs(a.cfg.Auth.InstallToken)
+	a.cfg.Auth.InstanceID = expandEnvRefs(a.cfg.Auth.InstanceID)
+	a.cfg.Auth.Credential = expandEnvRefs(a.cfg.Auth.Credential)
+
 	// 1. Registration: resolve InstanceID (persisted-state-first, mode-aware).
 	var resolveErr error
 	if a.resolveIdentityFn != nil {
@@ -273,30 +283,68 @@ func (a *Agent) start(ctx context.Context) error {
 		a.registry = connector.NewConnectorRegistry(a.logger)
 	}
 
+	var connected []connector.Connector
+	closeConnected := func() {
+		for _, c := range connected {
+			_ = c.Close()
+		}
+	}
+
 	for _, o := range a.cfg.Outputs {
+		authMap := make(map[string]string, len(o.Auth))
+		for k, v := range o.Auth {
+			authMap[k] = expandEnvRefs(v)
+		}
+		tlsCfg := factory.FactoryTLSInput{
+			Enabled:    o.TLS.Enabled,
+			MinVersion: o.TLS.MinVersion,
+			CACert:     o.TLS.CACert,
+		}
+		if o.Type == "argusxdr" && a.cfg.Agent.Mode == "remote" {
+			if authMap["credential"] == "" && a.cfg.Auth.Credential != "" {
+				authMap["credential"] = a.cfg.Auth.Credential
+			}
+			if authMap["group_id"] == "" && a.cfg.Agent.GroupID != "" {
+				authMap["group_id"] = a.cfg.Agent.GroupID
+			}
+			if authMap["instance_id"] == "" && a.instanceID != "" {
+				authMap["instance_id"] = a.instanceID
+			}
+			if !isLoopbackEndpoint(o.Endpoint) {
+				tlsCfg.Enabled = true
+			}
+		}
+
 		in := factory.FactoryInput{
 			Name:     o.Name,
 			Type:     o.Type,
 			Endpoint: o.Endpoint,
 			OCSF:     o.OCSF,
-			TLS: factory.FactoryTLSInput{
-				Enabled:    o.TLS.Enabled,
-				MinVersion: o.TLS.MinVersion,
-				CACert:     o.TLS.CACert,
-			},
-			Auth:  o.Auth,
-			Extra: o.Extra,
+			TLS:      tlsCfg,
+			Auth:     authMap,
+			Extra:    o.Extra,
 		}
 		c, err := factory.Build(in, a.logger)
 		if err != nil {
+			closeConnected()
 			return fmt.Errorf("start: build connector %q: %w", o.Name, err)
 		}
 		if err := c.Connect(ctx); err != nil {
-			return fmt.Errorf("start: connect %q: %w", o.Name, err)
+			if isStaticConfigError(err) {
+				closeConnected()
+				return fmt.Errorf("start: connect %q: %w", o.Name, err)
+			}
+			a.logger.Warn("connector unreachable at startup; buffering to WAL and retrying in background",
+				zap.String("connector", o.Name),
+				zap.Error(err))
+			go a.reconnectLoop(ctx, c, o.Name)
 		}
 		if err := a.registry.Register(c); err != nil {
+			_ = c.Close()
+			closeConnected()
 			return fmt.Errorf("start: register %q: %w", o.Name, err)
 		}
+		connected = append(connected, c)
 
 		// Classify into OCSF partition (locked decision 5):
 		// argusxdr is always non-OCSF regardless of the OCSF field.
@@ -313,7 +361,18 @@ func (a *Agent) start(ctx context.Context) error {
 		zap.Strings("non_ocsf", a.nonOCSFTargets))
 
 	// 3. Create Dispatcher.
-	disp, err := connector.NewDispatcher(connector.DefaultDispatchConfig(), a.registry, a.logger)
+	dispCfg := connector.DefaultDispatchConfig()
+	dispCfg.OnFailure = func(batch *connector.SignalBatch, target string, err error) {
+		if a.buffer != nil && batch != nil {
+			if werr := a.buffer.Write(batch); werr != nil {
+				a.logger.Error("failed to write failed batch to WAL buffer",
+					zap.String("connector", target),
+					zap.String("batch_id", batch.BatchID),
+					zap.Error(werr))
+			}
+		}
+	}
+	disp, err := connector.NewDispatcher(dispCfg, a.registry, a.logger)
 	if err != nil {
 		return fmt.Errorf("start: create dispatcher: %w", err)
 	}
@@ -337,6 +396,44 @@ func (a *Agent) start(ctx context.Context) error {
 			}
 			return a.dispatcher.Stats()
 		}, a.logger)
+		a.obs.extraMetricsFn = func() string {
+			var sb strings.Builder
+			if a.buffer != nil {
+				bstats := a.buffer.Stats()
+				fmt.Fprintf(&sb, "# HELP argus_buffer_buffered_batches Total signal batches written to the WAL buffer.\n")
+				fmt.Fprintf(&sb, "# TYPE argus_buffer_buffered_batches counter\n")
+				fmt.Fprintf(&sb, "argus_buffer_buffered_batches %d\n", bstats["buffered_batches"])
+				fmt.Fprintf(&sb, "# HELP argus_buffer_buffered_bytes Total bytes written to the WAL buffer.\n")
+				fmt.Fprintf(&sb, "# TYPE argus_buffer_buffered_bytes counter\n")
+				fmt.Fprintf(&sb, "argus_buffer_buffered_bytes %d\n", bstats["buffered_bytes"])
+				fmt.Fprintf(&sb, "# HELP argus_buffer_dropped_batches Signal batches dropped from the WAL buffer due to size limits.\n")
+				fmt.Fprintf(&sb, "# TYPE argus_buffer_dropped_batches counter\n")
+				fmt.Fprintf(&sb, "argus_buffer_dropped_batches %d\n", bstats["dropped_batches"])
+			}
+			degraded := 0
+			if a.eucCollector != nil {
+				hctx, hcancel := context.WithTimeout(context.Background(), time.Second)
+				if a.eucCollector.Health(hctx) != nil {
+					degraded = 1
+				}
+				hcancel()
+			}
+			fmt.Fprintf(&sb, "# HELP argus_euc_degraded Whether the EUC collector is in a degraded state (1) or healthy (0).\n")
+			fmt.Fprintf(&sb, "# TYPE argus_euc_degraded gauge\n")
+			fmt.Fprintf(&sb, "argus_euc_degraded %d\n", degraded)
+			return sb.String()
+		}
+		a.obs.healthFn = func(hctx context.Context) error {
+			if a.registry == nil {
+				return nil
+			}
+			for name, herr := range a.registry.HealthCheck(hctx) {
+				if herr != nil {
+					return fmt.Errorf("connector %s unhealthy: %w", name, herr)
+				}
+			}
+			return nil
+		}
 		a.obs.setReady(false)
 		if err := a.obs.start(); err != nil {
 			return fmt.Errorf("start: observability: %w", err)
@@ -351,6 +448,16 @@ func (a *Agent) start(ctx context.Context) error {
 			UnixSocket: a.cfg.Ingest.Listen.Unix,
 		}
 		a.collectors = append(a.collectors, llm.New(llmCfg))
+	}
+
+	// OTLP/HTTP GenAI & MCP collector — started when an OTLP listen address is configured.
+	if a.cfg.Ingest.Listen.OTLP != "" {
+		otlpCfg := otlp.Config{
+			HTTPAddr: a.cfg.Ingest.Listen.OTLP,
+			AppID:    a.cfg.Agent.GroupID,
+			Env:      a.cfg.Agent.Mode,
+		}
+		a.collectors = append(a.collectors, otlp.New(otlpCfg))
 	}
 
 	// EUC collector — build-tag-selected OSCollector (eBPF/Linux, ETW/Windows,
@@ -571,7 +678,11 @@ func (a *Agent) ingestLoop(cfg *Config) {
 			}); err != nil {
 				// Queue full or dispatcher shutting down — write to WAL buffer.
 				if a.buffer != nil {
-					_ = a.buffer.Write(&sb)
+					if werr := a.buffer.Write(&sb); werr != nil {
+						a.logger.Error("failed to write batch to WAL buffer",
+							zap.String("batch_id", sb.BatchID),
+							zap.Error(werr))
+					}
 				}
 			}
 		}
@@ -584,7 +695,11 @@ func (a *Agent) ingestLoop(cfg *Config) {
 				Targets: a.ocsfTargets,
 			}); err != nil {
 				if a.buffer != nil {
-					_ = a.buffer.Write(&sb)
+					if werr := a.buffer.Write(&sb); werr != nil {
+						a.logger.Error("failed to write batch to WAL buffer",
+							zap.String("batch_id", sb.BatchID),
+							zap.Error(werr))
+					}
 				}
 			}
 		}
@@ -668,4 +783,125 @@ func (a *Agent) stop() error {
 
 	a.logger.Info("argus-agent stopped")
 	return nil
+}
+
+// expandEnvRefs expands ${VAR_NAME} references using os.LookupEnv when VAR_NAME
+// matches ^[A-Za-z_][A-Za-z0-9_]*$. Unset variables and non-matching expressions
+// (such as ${agent.group_id}) are preserved literally.
+func expandEnvRefs(s string) string {
+	if !strings.Contains(s, "${") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if i+1 < len(s) && s[i] == '$' && s[i+1] == '{' {
+			end := strings.IndexByte(s[i+2:], '}')
+			if end >= 0 {
+				name := s[i+2 : i+2+end]
+				if isValidEnvVarName(name) {
+					if val, ok := os.LookupEnv(name); ok {
+						b.WriteString(val)
+						i += 2 + end + 1
+						continue
+					}
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func isValidEnvVarName(name string) bool {
+	if len(name) == 0 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlpha := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isAlpha {
+			return false
+		}
+		if !isAlpha && !isDigit {
+			return false
+		}
+	}
+	return true
+}
+
+func isLoopbackEndpoint(endpoint string) bool {
+	hostPort := endpoint
+	if strings.Contains(endpoint, "://") {
+		u, err := url.Parse(endpoint)
+		if err != nil {
+			return false
+		}
+		hostPort = u.Host
+	}
+	host := hostPort
+	if h, _, err := net.SplitHostPort(hostPort); err == nil {
+		host = h
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// isStaticConfigError returns true when a connector Connect() error represents a
+// missing/invalid static configuration value rather than a transient network or
+// destination-reachability failure.
+func isStaticConfigError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"is required",
+		"must not be empty",
+		"unsupported",
+		"unknown",
+		"invalid",
+		"must be between",
+		"building tls config",
+		"build tls config",
+		"failed to read ca",
+		"failed to parse ca",
+		"failed to load mtls",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// reconnectLoop retries Connect on a connector that was unreachable at startup,
+// allowing the agent to start and buffer signals to the WAL until the SIEM
+// becomes reachable.
+func (a *Agent) reconnectLoop(ctx context.Context, c connector.Connector, name string) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err := c.Connect(rctx)
+			cancel()
+			if err == nil {
+				a.logger.Info("connector reconnected", zap.String("connector", name))
+				return
+			}
+			a.logger.Debug("connector reconnect attempt failed",
+				zap.String("connector", name),
+				zap.Error(err))
+		}
+	}
 }

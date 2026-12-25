@@ -455,3 +455,27 @@ func TestBuffer_NilDrainErrors(t *testing.T) {
 		t.Error("Start(ctx, nil) returned nil error — expected non-nil (F5)")
 	}
 }
+
+// TestBuffer_SingleActiveSegmentExceedsTotalMaxBytes verifies that Write returns
+// without hanging when only the active segment exists and exceeds totalMaxBytes.
+func TestBuffer_SingleActiveSegmentExceedsTotalMaxBytes(t *testing.T) {
+	dir := t.TempDir()
+	b := buffer.New(newTestConfig(dir))
+	b.SetSegMaxBytesForTest(1024 * 1024) // keep single active segment
+	b.SetTotalMaxBytesForTest(1)          // smaller than a single record
+	defer b.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Write(&connector.SignalBatch{BatchID: "single-active-overflow"})
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Write returned unexpected error: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Write hung in enforceTotal when only active segment exceeded totalMaxBytes")
+	}
+}

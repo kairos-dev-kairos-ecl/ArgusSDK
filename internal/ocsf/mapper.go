@@ -27,6 +27,8 @@ package ocsf
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	neturl "net/url"
 	"time"
 
 	"github.com/kairos-dev-kairos-ecl/ArgusSDK/pkg/signal"
@@ -48,8 +50,9 @@ const (
 	ClassDetectionFinding ClassUID = 2004 // Detection Finding — L6 safety, LDecision
 
 	// Network Activity category (category_uid=4)
-	ClassNetworkActivity ClassUID = 4001 // Network Activity (generic)
+	ClassNetworkActivity ClassUID = 4001 // Network Activity — EUC local inference
 	ClassHTTPActivity    ClassUID = 4002 // HTTP Activity — L9 API gateway
+	ClassDNSActivity     ClassUID = 4003 // DNS Activity — EUC AI access
 
 	// Application Activity category (category_uid=6)
 	ClassWebResourcesActivity ClassUID = 6001 // Web Resources Activity — L10 application
@@ -63,7 +66,9 @@ var classMetaMap = map[ClassUID]classMeta{
 	ClassModuleActivity:       {categoryUID: 1, categoryName: "System Activity", className: "Module Activity"},
 	ClassProcessActivity:      {categoryUID: 1, categoryName: "System Activity", className: "Process Activity"},
 	ClassDetectionFinding:     {categoryUID: 2, categoryName: "Findings", className: "Detection Finding"},
+	ClassNetworkActivity:      {categoryUID: 4, categoryName: "Network Activity", className: "Network Activity"},
 	ClassHTTPActivity:         {categoryUID: 4, categoryName: "Network Activity", className: "HTTP Activity"},
+	ClassDNSActivity:          {categoryUID: 4, categoryName: "Network Activity", className: "DNS Activity"},
 	ClassWebResourcesActivity: {categoryUID: 6, categoryName: "Application Activity", className: "Web Resources Activity"},
 	ClassAPIActivity:          {categoryUID: 6, categoryName: "Application Activity", className: "API Activity"},
 	ClassDatastoreActivity:    {categoryUID: 6, categoryName: "Application Activity", className: "Datastore Activity"},
@@ -138,9 +143,45 @@ type Event struct {
 	// Populated from context.vector_index when present; omitted when absent.
 	Databucket *Databucket `json:"databucket,omitempty"`
 
+	// DNS Activity (4003): query object.
+	Query *DNSQuery `json:"query,omitempty"`
+
+	// System Activity (1004/1005): process and module objects.
+	Process *Process `json:"process,omitempty"`
+	Module  *Module  `json:"module,omitempty"`
+
 	// Raw Argus signal data preserved for analysts.
 	// OCSF canonical key is "unmapped" (NOT "unmapped_data").
 	Unmapped map[string]interface{} `json:"unmapped,omitempty"`
+}
+
+// URLObject is an OCSF v1.3 url object.
+type URLObject struct {
+	URLString string `json:"url_string,omitempty"`
+	Hostname  string `json:"hostname,omitempty"`
+	Scheme    string `json:"scheme,omitempty"`
+	Path      string `json:"path,omitempty"`
+}
+
+// DNSQuery is an OCSF v1.3 query object used in DNS Activity (4003).
+type DNSQuery struct {
+	Hostname string `json:"hostname"`
+	Type     string `json:"type,omitempty"`
+}
+
+// Process is an OCSF v1.3 process object.
+type Process struct {
+	Name string `json:"name,omitempty"`
+}
+
+// User is an OCSF v1.3 user object.
+type User struct {
+	Name string `json:"name,omitempty"`
+}
+
+// Module is an OCSF v1.3 module object used in Module Activity (1005).
+type Module struct {
+	Name string `json:"name,omitempty"`
 }
 
 // WebResource is an OCSF v1.3 web_resource object.
@@ -159,12 +200,13 @@ type Databucket struct {
 }
 
 // EventMetadata is the required OCSF metadata block.
-// Fields: version (required), product (required), uid and logged_time (optional).
+// Fields: version (required), product (required), uid, logged_time, and profiles (optional).
 type EventMetadata struct {
-	Version    string    `json:"version"`               // "1.3.0" — required
-	Product    Product   `json:"product"`               // required
-	UID        string    `json:"uid,omitempty"`         // maps to signal_id (optional)
-	LoggedTime time.Time `json:"logged_time,omitempty"` // optional
+	Version    string   `json:"version"`               // "1.3.0" — required
+	Product    Product  `json:"product"`               // required
+	UID        string   `json:"uid,omitempty"`         // maps to signal_id (optional)
+	LoggedTime int64    `json:"logged_time,omitempty"` // Unix epoch ms (OCSF timestamp_t)
+	Profiles   []string `json:"profiles,omitempty"`    // OCSF profiles applied to this event
 }
 
 // Product identifies the originating product in metadata.
@@ -180,8 +222,10 @@ type Product struct {
 // at_least_one constraint: process, user, session, app_name, app_uid.
 // Use app_uid = AppID; app_name = agent identifier.
 type Actor struct {
-	AppUID  string `json:"app_uid,omitempty"`  // maps to AppID
-	AppName string `json:"app_name,omitempty"` // maps to agent instance_name
+	AppUID  string   `json:"app_uid,omitempty"`  // maps to AppID
+	AppName string   `json:"app_name,omitempty"` // maps to agent instance_name
+	Process *Process `json:"process,omitempty"`
+	User    *User    `json:"user,omitempty"`
 }
 
 // NetworkEndpoint satisfies src_endpoint / dst_endpoint.
@@ -258,11 +302,11 @@ type ApiService struct {
 }
 
 // HttpRequest is required for class 4002 HTTP Activity.
-// url and method are required.
+// http_method is required; url is an OCSF URLObject.
 type HttpRequest struct {
-	URL    string `json:"url"`    // required
-	Method string `json:"method"` // required
-	UID    string `json:"uid,omitempty"`
+	URL        *URLObject `json:"url,omitempty"`
+	HttpMethod string     `json:"http_method"` // required
+	UID        string     `json:"uid,omitempty"`
 }
 
 // HttpResponse is required for class 4002 HTTP Activity.
@@ -308,9 +352,31 @@ func NewMapperWithClock(productVersion, agentHostname string, clock func() time.
 // Map converts a single ArgusSDK signal to an OCSF v1.3 Event.
 // Returns an error only if the signal layer is unrecognised.
 func (m *Mapper) Map(s signal.Signal) (*Event, error) {
-	classUID, err := layerToClassUID(s.Layer)
-	if err != nil {
-		return nil, err
+	var classUID ClassUID
+	var activityID int
+	var activityName string
+
+	switch s.Category {
+	case "euc.ai_access":
+		classUID = ClassDNSActivity
+		activityID = 1
+		activityName = "Query"
+	case "euc.local_inference":
+		classUID = ClassNetworkActivity
+		activityID = 1
+		activityName = "Open"
+	default:
+		var err error
+		classUID, err = layerToClassUID(s.Layer)
+		if err != nil {
+			return nil, err
+		}
+		activityID = layerToActivityID(s.Layer)
+		// F13 / T-03-18: OCSF validators may reject activity_id=99 without a name.
+		// Set ActivityName="Other" when activity_id==99 (per OCSF spec for "Other" activities).
+		if activityID == 99 {
+			activityName = "Other"
+		}
 	}
 
 	meta, ok := classMetaMap[classUID]
@@ -318,17 +384,9 @@ func (m *Mapper) Map(s signal.Signal) (*Event, error) {
 		return nil, fmt.Errorf("no class metadata for class_uid %d", classUID)
 	}
 
-	activityID := layerToActivityID(s.Layer)
 	severityID := int(s.Severity)
 	if severityID < 1 || severityID > 5 {
 		severityID = 1 // default to Informational
-	}
-
-	// F13 / T-03-18: OCSF validators may reject activity_id=99 without a name.
-	// Set ActivityName="Other" when activity_id==99 (per OCSF spec for "Other" activities).
-	activityName := ""
-	if activityID == 99 {
-		activityName = "Other"
 	}
 
 	ev := &Event{
@@ -349,7 +407,7 @@ func (m *Mapper) Map(s signal.Signal) (*Event, error) {
 				Version:    m.productVersion,
 			},
 			UID:        s.SignalID,
-			LoggedTime: m.clock(),
+			LoggedTime: m.clock().UnixMilli(),
 		},
 		Actor: &Actor{
 			AppUID:  s.AppID,
@@ -396,9 +454,15 @@ func extractCtx(contextJSON []byte) map[string]interface{} {
 // ContextJSON is parsed per class to extract precise field values where available,
 // falling back to safe defaults when keys are absent or parsing fails.
 func (m *Mapper) populateClassFields(ev *Event, s signal.Signal) {
+	svcFallback := s.AppID
+	if svcFallback == "" {
+		svcFallback = "unknown"
+	}
+
 	switch ev.ClassUID {
 	case ClassMemoryActivity, ClassModuleActivity, ClassProcessActivity:
 		// System-category classes: host profile requires device; security_control requires action_id.
+		ev.Metadata.Profiles = []string{"host", "security_control"}
 		ev.Device = &Device{
 			Hostname: m.agentHostname,
 			TypeID:   9, // Virtual (cloud/container default)
@@ -406,9 +470,32 @@ func (m *Mapper) populateClassFields(ev *Event, s signal.Signal) {
 		allowed := 1
 		ev.ActionID = &allowed // 1=Allowed (observed-only, no enforcement)
 
+		ctx := extractCtx(s.ContextJSON)
+		processName := "argus-agent"
+		if ctx != nil {
+			if v, ok := ctx["process_name"].(string); ok && v != "" {
+				processName = v
+			}
+		}
+		ev.Process = &Process{Name: processName}
+
+		if ev.ClassUID == ClassModuleActivity {
+			moduleName := s.Category
+			if moduleName == "" {
+				moduleName = "unknown"
+			}
+			if ctx != nil {
+				if v, ok := ctx["module_name"].(string); ok && v != "" {
+					moduleName = v
+				}
+			}
+			ev.Module = &Module{Name: moduleName}
+		}
+
 	case ClassDetectionFinding:
 		// Detection Finding (2004): finding_info is required.
 		// Analytic type_id=4 (ML/DL) for safety classifiers; type_id=1 (Rule) for policy decisions.
+		ev.Metadata.Profiles = []string{"security_control"}
 		analyticTypeID := 1 // Rule (default — policy decisions)
 		if s.Layer == signal.L6Safety {
 			analyticTypeID = 4 // ML/DL — safety classifiers are ML models
@@ -425,21 +512,88 @@ func (m *Mapper) populateClassFields(ev *Event, s signal.Signal) {
 		allowed := 1
 		ev.ActionID = &allowed
 
+	case ClassDNSActivity:
+		// DNS Activity (4003): query required; dst_endpoint, actor.process, actor.user when present.
+		ctx := extractCtx(s.ContextJSON)
+		var connectedHost, processName, username string
+		if ctx != nil {
+			if v, ok := ctx["connected_host"].(string); ok {
+				connectedHost = v
+			}
+			if v, ok := ctx["process_name"].(string); ok {
+				processName = v
+			}
+			if v, ok := ctx["username"].(string); ok {
+				username = v
+			}
+		}
+		ev.Query = &DNSQuery{Hostname: connectedHost}
+		if connectedHost != "" {
+			if net.ParseIP(connectedHost) != nil {
+				ev.DstEndpoint = &NetworkEndpoint{IP: connectedHost}
+			} else {
+				ev.DstEndpoint = &NetworkEndpoint{Hostname: connectedHost}
+			}
+		}
+		if processName != "" {
+			ev.Actor.Process = &Process{Name: processName}
+		}
+		if username != "" {
+			ev.Actor.User = &User{Name: username}
+		}
+
+	case ClassNetworkActivity:
+		// Network Activity (4001): dst_endpoint required.
+		ctx := extractCtx(s.ContextJSON)
+		var connectedHost, processName, username string
+		var localPort int
+		if ctx != nil {
+			if v, ok := ctx["connected_host"].(string); ok {
+				connectedHost = v
+			}
+			if v, ok := ctx["local_port"].(float64); ok {
+				localPort = int(v)
+			}
+			if v, ok := ctx["process_name"].(string); ok {
+				processName = v
+			}
+			if v, ok := ctx["username"].(string); ok {
+				username = v
+			}
+		}
+		ep := &NetworkEndpoint{Port: localPort}
+		if connectedHost != "" {
+			if net.ParseIP(connectedHost) != nil {
+				ep.IP = connectedHost
+			} else {
+				ep.Hostname = connectedHost
+			}
+		} else {
+			ep.Hostname = "unknown"
+		}
+		ev.DstEndpoint = ep
+		if processName != "" {
+			ev.Actor.Process = &Process{Name: processName}
+		}
+		if username != "" {
+			ev.Actor.User = &User{Name: username}
+		}
+
 	case ClassHTTPActivity:
 		// HTTP Activity (4002): http_request, http_response, dst_endpoint required.
 		// URL derived from context (url → target → path) in priority order.
-		// When no URL is derivable, url is left empty — never mislabeled as s.Category.
+		// When no URL is derivable, url is left nil — never mislabeled as s.Category.
 		ctx := extractCtx(s.ContextJSON)
 
-		url := ""     // honest default: no URL known
+		urlStr := ""      // honest default: no URL known
 		method := "POST"  // fallback default method
 		statusCode := 200 // fallback default status
 
 		if ctx != nil {
 			for _, key := range []string{"url", "target", "path"} {
 				if v, ok := ctx[key]; ok {
-					if urlStr, ok := v.(string); ok && urlStr != "" {
-						url = urlStr
+					if sVal, ok := v.(string); ok && sVal != "" {
+						urlStr = sVal
 						break
 					}
 				}
@@ -456,13 +610,23 @@ func (m *Mapper) populateClassFields(ev *Event, s signal.Signal) {
 			}
 		}
 
+		var urlObj *URLObject
+		if urlStr != "" {
+			urlObj = &URLObject{URLString: urlStr}
+			if parsed, err := neturl.Parse(urlStr); err == nil {
+				urlObj.Hostname = parsed.Hostname()
+				urlObj.Scheme = parsed.Scheme
+				urlObj.Path = parsed.Path
+			}
+		}
+
 		ev.HttpRequest = &HttpRequest{
-			URL:    url,
-			Method: method,
-			UID:    s.SpanID,
+			URL:        urlObj,
+			HttpMethod: method,
+			UID:        s.SpanID,
 		}
 		ev.HttpResponse = &HttpResponse{Code: statusCode}
-		ev.DstEndpoint = &NetworkEndpoint{SvcName: s.AppID}
+		ev.DstEndpoint = &NetworkEndpoint{SvcName: svcFallback}
 
 	case ClassAPIActivity:
 		// API Activity (6003): api + actor (already set) + src_endpoint required.
@@ -471,12 +635,12 @@ func (m *Mapper) populateClassFields(ev *Event, s signal.Signal) {
 			Request:   &ApiRequest{UID: s.SpanID},
 			Service:   &ApiService{Name: layerServiceName(s.Layer)},
 		}
-		ev.SrcEndpoint = &NetworkEndpoint{SvcName: s.AppID}
+		ev.SrcEndpoint = &NetworkEndpoint{SvcName: svcFallback}
 
 	case ClassDatastoreActivity:
 		// Datastore Activity (6005): actor (set) + src_endpoint + at_least_one of database/databucket/table.
 		// context.vector_index → first-class Databucket object (OCSF v1.3).
-		ev.SrcEndpoint = &NetworkEndpoint{SvcName: s.AppID}
+		ev.SrcEndpoint = &NetworkEndpoint{SvcName: svcFallback}
 		ctx := extractCtx(s.ContextJSON)
 		if ctx != nil {
 			if v, ok := ctx["vector_index"]; ok {

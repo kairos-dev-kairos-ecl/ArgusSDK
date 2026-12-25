@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -123,5 +125,49 @@ func TestNewObsServer_DefaultAddr(t *testing.T) {
 	o := newObsServer("", nil, nil)
 	if o.srv.Addr != defaultObservabilityAddr {
 		t.Errorf("expected default addr %q, got %q", defaultObservabilityAddr, o.srv.Addr)
+	}
+}
+
+func TestHandleMetrics_IncludesExtraMetrics(t *testing.T) {
+	o := newObsServer("", func() map[string]uint64 {
+		return map[string]uint64{"accepted": 1}
+	}, nil)
+	o.extraMetricsFn = func() string {
+		return "# TYPE argus_buffer_buffered_batches counter\nargus_buffer_buffered_batches 3\nargus_euc_degraded 1\n"
+	}
+
+	rec := httptest.NewRecorder()
+	o.handleMetrics(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "argus_buffer_buffered_batches 3") {
+		t.Errorf("expected extra buffer metric in body, got:\n%s", body)
+	}
+	if !strings.Contains(body, "argus_euc_degraded 1") {
+		t.Errorf("expected argus_euc_degraded in body, got:\n%s", body)
+	}
+}
+
+func TestHandleReadyz_ChecksHealthFn(t *testing.T) {
+	o := newObsServer("", nil, nil)
+	o.setReady(true)
+	o.healthFn = func(_ context.Context) error {
+		return errors.New("connector down")
+	}
+
+	rec := httptest.NewRecorder()
+	o.handleReadyz(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("expected 503 when healthFn returns error, got %d", rec.Code)
+	}
+
+	o.healthFn = func(_ context.Context) error { return nil }
+	rec = httptest.NewRecorder()
+	o.handleReadyz(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusOK {
+		t.Errorf("expected 200 when healthFn succeeds, got %d", rec.Code)
 	}
 }

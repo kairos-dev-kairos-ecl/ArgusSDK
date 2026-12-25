@@ -56,27 +56,41 @@ func (s *argusService) Execute(_ []string, r <-chan svc.ChangeRequest, status ch
 
 	status <- svc.Status{State: svc.StartPending}
 
+	startErrCh := make(chan error, 1)
 	go func() {
 		if err := s.agent.Start(context.Background()); err != nil {
-			s.logger.Error("agent start failed; service is running but idle until the config is corrected", zap.Error(err))
+			s.logger.Error("agent start failed", zap.Error(err))
+			startErrCh <- err
 		}
 	}()
 
 	status <- svc.Status{State: svc.Running, Accepts: accepted}
 
-	for c := range r {
-		switch c.Cmd {
-		case svc.Interrogate:
-			status <- c.CurrentStatus
-		case svc.Stop, svc.Shutdown:
+	for {
+		select {
+		case err := <-startErrCh:
+			s.logger.Error("stopping service due to agent start failure", zap.Error(err))
 			status <- svc.Status{State: svc.StopPending}
 			_ = s.agent.Stop()
-			return false, 0
-		default:
-			// Ignore other control requests.
+			return false, 1
+		case c, ok := <-r:
+			if !ok {
+				status <- svc.Status{State: svc.StopPending}
+				_ = s.agent.Stop()
+				return false, 0
+			}
+			switch c.Cmd {
+			case svc.Interrogate:
+				status <- c.CurrentStatus
+			case svc.Stop, svc.Shutdown:
+				status <- svc.Status{State: svc.StopPending}
+				_ = s.agent.Stop()
+				return false, 0
+			default:
+				// Ignore other control requests.
+			}
 		}
 	}
-	return false, 0
 }
 
 // init registers the `service` command tree (Windows only). On Unix the

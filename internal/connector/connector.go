@@ -176,6 +176,10 @@ type DispatchConfig struct {
 
 	// ShutdownTimeout is the drain timeout on Close. Default: 30s.
 	ShutdownTimeout time.Duration
+
+	// OnFailure is an optional callback invoked by worker goroutines when
+	// delivery to a target connector fails or the target connector is not found.
+	OnFailure func(batch *SignalBatch, target string, err error)
 }
 
 // DefaultDispatchConfig returns sensible defaults.
@@ -252,8 +256,10 @@ func (d *Dispatcher) Enqueue(job *DispatchJob) error {
 		atomic.AddUint64(&d.accepted, 1)
 		return nil
 	case <-d.ctx.Done():
+		atomic.AddUint64(&d.dropped, 1)
 		return fmt.Errorf("dispatcher is shutting down")
 	default:
+		atomic.AddUint64(&d.dropped, 1)
 		return fmt.Errorf("dispatch queue full (capacity %d)", d.config.QueueCapacity)
 	}
 }
@@ -286,6 +292,10 @@ func (d *Dispatcher) process(job *DispatchJob) {
 		c, ok := d.registry.Get(name)
 		if !ok {
 			d.logger.Warn("connector not found", zap.String("connector", name))
+			atomic.AddUint64(&d.failed, 1)
+			if d.config.OnFailure != nil {
+				d.config.OnFailure(job.Batch, name, fmt.Errorf("connector %q not found", name))
+			}
 			continue
 		}
 		ctx, cancel := context.WithTimeout(d.ctx, d.config.SendTimeout)
@@ -297,6 +307,9 @@ func (d *Dispatcher) process(job *DispatchJob) {
 				zap.String("batch_id", job.Batch.BatchID),
 				zap.Error(err))
 			atomic.AddUint64(&d.failed, 1)
+			if d.config.OnFailure != nil {
+				d.config.OnFailure(job.Batch, name, err)
+			}
 		} else {
 			atomic.AddUint64(&d.delivered, 1)
 		}

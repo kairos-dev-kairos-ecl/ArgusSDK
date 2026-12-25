@@ -227,3 +227,59 @@ func TestClose_Safe(t *testing.T) {
 		t.Errorf("second Close: %v", err)
 	}
 }
+
+// TestHealth_BeforeAndAfterStart verifies Health() returns an error before Start
+// and nil once the server is running.
+func TestHealth_BeforeAndAfterStart(t *testing.T) {
+	c := New(Config{GRPCAddr: "127.0.0.1:0"})
+	if err := c.Health(context.Background()); err == nil {
+		t.Fatal("Health() before Start = nil; want error")
+	}
+
+	lis := bufconn.Listen(bufSize)
+	out := make(chan signal.Batch, 4)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := c.startOnListener(ctx, lis, out); err != nil {
+		t.Fatalf("startOnListener: %v", err)
+	}
+	defer c.Close()
+
+	if err := c.Health(context.Background()); err != nil {
+		t.Fatalf("Health() after Start = %v; want nil", err)
+	}
+}
+
+// TestIngestBatch_CancelledContext verifies that when ctx is cancelled while
+// the out channel is full, IngestBatch returns ctx.Err() instead of falsely
+// acknowledging AcceptedCount.
+func TestIngestBatch_CancelledContext(t *testing.T) {
+	// Unbuffered out channel with no receiver so send blocks.
+	out := make(chan signal.Batch)
+	srv := &ingestServer{out: out}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	req := &sdkv1.SignalBatch{
+		BatchId: "batch-cancel",
+		AppId:   "myapp",
+		Env:     "test",
+		Signals: []*sdkv1.SDKSignal{
+			{
+				SignalId: "sig-1",
+				Layer:    int32(signal.L9APIGateway),
+				Category: "llm.request",
+			},
+		},
+	}
+
+	ack, err := srv.IngestBatch(ctx, req)
+	if err == nil {
+		t.Fatalf("expected error on cancelled context, got ack=%+v", ack)
+	}
+	if ack != nil {
+		t.Fatalf("expected nil ack on cancelled context, got %+v", ack)
+	}
+}

@@ -3,6 +3,7 @@ package euc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -237,3 +238,64 @@ func (b *blockingOSCollector) Start(ctx context.Context, obs chan<- Observation)
 }
 
 func (b *blockingOSCollector) Close() error { return nil }
+
+type hotReloadHealthFake struct {
+	endpoints []string
+	ports     []int
+	healthErr error
+}
+
+func (f *hotReloadHealthFake) Start(_ context.Context, _ chan<- Observation) error { return nil }
+func (f *hotReloadHealthFake) Close() error                                       { return nil }
+func (f *hotReloadHealthFake) UpdateWatchList(endpoints []string, ports []int) {
+	f.endpoints = append([]string{}, endpoints...)
+	f.ports = append([]int{}, ports...)
+}
+func (f *hotReloadHealthFake) Health() error { return f.healthErr }
+
+// TestCollector_UpdateWatchListPropagation verifies that Collector.UpdateWatchList
+// updates both c.watch and an OSCollector implementing WatchListUpdater.
+func TestCollector_UpdateWatchListPropagation(t *testing.T) {
+	impl := &hotReloadHealthFake{}
+	c := New(Config{
+		AIEndpoints:         []string{"api.openai.com"},
+		LocalInferencePorts: []int{11434},
+	}, impl)
+
+	c.UpdateWatchList([]string{"api.anthropic.com", "generativelanguage.googleapis.com"}, []int{1234, 8000})
+
+	eps, ports := c.WatchList()
+	if len(eps) != 2 || eps[0] != "api.anthropic.com" || eps[1] != "generativelanguage.googleapis.com" {
+		t.Fatalf("WatchList endpoints = %v; want [api.anthropic.com generativelanguage.googleapis.com]", eps)
+	}
+	if len(ports) != 2 || ports[0] != 1234 || ports[1] != 8000 {
+		t.Fatalf("WatchList ports = %v; want [1234 8000]", ports)
+	}
+	if len(impl.endpoints) != 2 || impl.endpoints[0] != "api.anthropic.com" {
+		t.Fatalf("impl.endpoints = %v; want propagated endpoints", impl.endpoints)
+	}
+	if len(impl.ports) != 2 || impl.ports[0] != 1234 || impl.ports[1] != 8000 {
+		t.Fatalf("impl.ports = %v; want propagated ports", impl.ports)
+	}
+}
+
+// TestCollector_HealthPropagation verifies that Collector.Health delegates to
+// an OSCollector implementing HealthReporter and returns nil otherwise.
+func TestCollector_HealthPropagation(t *testing.T) {
+	plain := New(Config{}, &blockingOSCollector{})
+	if err := plain.Health(context.Background()); err != nil {
+		t.Fatalf("plain Health = %v; want nil", err)
+	}
+
+	wantErr := errors.New("euc degraded")
+	impl := &hotReloadHealthFake{healthErr: wantErr}
+	c := New(Config{}, impl)
+	if err := c.Health(context.Background()); !errors.Is(err, wantErr) {
+		t.Fatalf("Health = %v; want %v", err, wantErr)
+	}
+
+	impl.healthErr = nil
+	if err := c.Health(context.Background()); err != nil {
+		t.Fatalf("Health after recovery = %v; want nil", err)
+	}
+}

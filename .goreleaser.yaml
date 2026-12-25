@@ -13,10 +13,10 @@ before:
   hooks:
     - go mod tidy
 
-# Windows-only release. Linux/macOS detection is unverified, so their packages
-# are intentionally NOT published (honesty over breadth). The Linux/macOS build
-# is still exercised by the CI cross-compile job, and the packaging assets under
-# packaging/ remain in-tree for contributors. See README "Capabilities".
+# Cross-platform release: Windows (zip + MSI), Linux (tar.gz + deb + rpm),
+# and macOS (tar.gz + unsigned pkg). Windows/macOS installers remain unsigned
+# until Authenticode / Apple Developer Program certificates are configured;
+# all release artifacts carry Sigstore cosign + SLSA provenance attestations.
 builds:
   - id: argus-agent
     main: ./cmd/argus-agent
@@ -29,6 +29,8 @@ builds:
       - -s -w -X main.version={{ .Version }}
     goos:
       - windows
+      - linux
+      - darwin
     goarch:
       - amd64
       - arm64
@@ -38,7 +40,10 @@ archives:
     ids:
       - argus-agent
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    formats: [zip]
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
     files:
       - LICENSE
       - NOTICE
@@ -46,6 +51,43 @@ archives:
       - CHANGELOG.md
       - config/agent.default.yaml
       - config/agent.example.yaml
+      - packaging/macos/install.sh
+      - packaging/macos/uninstall.sh
+      - packaging/launchd/org.kairos-foundation.argus-agent.plist
+
+nfpms:
+  - id: linux-packages
+    package_name: argus-agent
+    ids:
+      - argus-agent
+    vendor: Kairos Foundation
+    homepage: https://github.com/kairos-dev-kairos-ecl/ArgusSDK
+    maintainer: Kairos Foundation
+    description: Shadow-AI & GenAI visibility endpoint agent (OCSF v1.3.0)
+    license: Apache-2.0
+    bindir: /usr/bin
+    formats:
+      - deb
+      - rpm
+    contents:
+      - src: packaging/systemd/argus-agent.service
+        dst: /lib/systemd/system/argus-agent.service
+        file_info:
+          mode: 0644
+      - src: config/agent.default.yaml
+        dst: /etc/argus-agent/agent.yaml
+        type: config|noreplace
+        file_info:
+          mode: 0640
+      - src: config/agent.example.yaml
+        dst: /etc/argus-agent/agent.example.yaml
+        type: config
+        file_info:
+          mode: 0644
+    scripts:
+      preinstall: packaging/nfpm/preinstall.sh
+      postinstall: packaging/nfpm/postinstall.sh
+      preremove: packaging/nfpm/preremove.sh
 
 checksum:
   name_template: "checksums.txt"

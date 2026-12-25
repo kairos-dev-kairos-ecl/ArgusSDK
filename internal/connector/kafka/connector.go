@@ -116,10 +116,29 @@ func (c *Connector) Connect(_ context.Context) error {
 	if len(c.cfg.Brokers) == 0 {
 		return fmt.Errorf("kafka: at least one broker address is required")
 	}
+	if c.cfg.Topic == "" {
+		return fmt.Errorf("kafka: topic is required")
+	}
 
 	opts := []kgo.Opt{
 		kgo.SeedBrokers(c.cfg.Brokers...),
 		kgo.ProducerBatchMaxBytes(int32(c.cfg.MaxBatchBytes)),
+	}
+
+	// CompressionCodec — wired to kgo.ProducerBatchCompression.
+	switch c.cfg.CompressionCodec {
+	case "", "snappy":
+		opts = append(opts, kgo.ProducerBatchCompression(kgo.SnappyCompression()))
+	case "gzip":
+		opts = append(opts, kgo.ProducerBatchCompression(kgo.GzipCompression()))
+	case "lz4":
+		opts = append(opts, kgo.ProducerBatchCompression(kgo.Lz4Compression()))
+	case "zstd":
+		opts = append(opts, kgo.ProducerBatchCompression(kgo.ZstdCompression()))
+	case "none":
+		opts = append(opts, kgo.ProducerBatchCompression(kgo.NoCompression()))
+	default:
+		return fmt.Errorf("kafka: unsupported compression codec %q (supported: none, gzip, snappy, lz4, zstd)", c.cfg.CompressionCodec)
 	}
 
 	// Map RequiredAcks integer to franz-go Acks type.

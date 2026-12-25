@@ -771,3 +771,62 @@ func TestSplunkConnector_Integration(t *testing.T) {
 		t.Errorf("Health() after Send error: %v", err)
 	}
 }
+
+// TestSplunkConnector_UseOCSF verifies that UseOCSF=false sends raw signal JSON
+// and UseOCSF=true sends OCSF JSON.
+func TestSplunkConnector_UseOCSF(t *testing.T) {
+	var capturedBodies [][]byte
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/services/collector/health":
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/services/collector/event":
+			body, _ := io.ReadAll(r.Body)
+			capturedBodies = append(capturedBodies, body)
+			hecSuccess(w)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := splunk.NewWithClient(splunk.Config{
+		Endpoint: srv.URL,
+		Token:    "test-token",
+	}, srv.Client())
+	if err := c.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect() error: %v", err)
+	}
+
+	rawBatch := newTestBatch()
+	rawBatch.UseOCSF = false
+	ack, err := c.Send(context.Background(), rawBatch)
+	if err != nil || ack.Status != "delivered" {
+		t.Fatalf("Send(UseOCSF=false) failed: ack=%+v err=%v", ack, err)
+	}
+
+	ocsfBatch := newTestBatch()
+	ocsfBatch.UseOCSF = true
+	ack, err = c.Send(context.Background(), ocsfBatch)
+	if err != nil || ack.Status != "delivered" {
+		t.Fatalf("Send(UseOCSF=true) failed: ack=%+v err=%v", ack, err)
+	}
+
+	if len(capturedBodies) != 2 {
+		t.Fatalf("expected 2 HEC POSTs, got %d", len(capturedBodies))
+	}
+
+	rawBody := string(capturedBodies[0])
+	if strings.Contains(rawBody, `"class_uid"`) {
+		t.Errorf("UseOCSF=false should not contain 'class_uid', got: %s", rawBody)
+	}
+	if !strings.Contains(rawBody, "sig-splunk-001") {
+		t.Errorf("UseOCSF=false should contain raw signal ID 'sig-splunk-001', got: %s", rawBody)
+	}
+
+	ocsfBody := string(capturedBodies[1])
+	if !strings.Contains(ocsfBody, `"class_uid"`) {
+		t.Errorf("UseOCSF=true should contain 'class_uid', got: %s", ocsfBody)
+	}
+}

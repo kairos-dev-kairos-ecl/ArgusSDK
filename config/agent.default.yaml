@@ -26,6 +26,8 @@ ingest:
   listen:
     # Local gRPC endpoint that instrumentation libraries connect to.
     grpc: "127.0.0.1:5002"
+    # Local OTLP/HTTP JSON endpoint for OpenTelemetry GenAI and MCP spans.
+    otlp: "127.0.0.1:4318"
   euc:
     # Shadow-AI watch list. A built-in catalog of common AI services (OpenAI,
     # Anthropic, Gemini, GitHub Copilot, Cursor, Windsurf/Codeium, etc.) is

@@ -28,11 +28,13 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/ringbuf"
 	gnet "github.com/shirou/gopsutil/v4/net"
+	"github.com/shirou/gopsutil/v4/process"
 	"go.uber.org/zap"
 )
 
@@ -85,29 +87,71 @@ type linuxCollector struct {
 	once   sync.Once // ensures Close is idempotent
 	cancel context.CancelFunc
 
+	watch         atomic.Value // holds *watchList
+	dnsCache      *dnsCache
+	degraded      atomic.Bool
+	degradeReason atomic.Value // holds string
+
 	// eBPF handles — nil when degraded (no caps).
 	objs  *tcpconnectObjects
 	kp4   link.Link
 	kp6   link.Link
 	rbRdr *ringbuf.Reader
 
-	// local-port dedup: maps port → last-seen time.
-	dedupMu sync.Mutex
-	dedup   map[int]time.Time
+	// local-port and outbound-host dedup: maps port/host -> last-seen time.
+	dedupMu       sync.Mutex
+	dedup         map[int]time.Time
+	outboundDedup map[string]time.Time
 }
 
 // newOSCollector returns the Linux eBPF + gopsutil OSCollector.
 func newOSCollector(cfg Config) OSCollector {
-	logger, err := zap.NewProduction()
-	if err != nil {
-		// Fall back to a no-op logger; production always succeeds.
-		logger = zap.NewNop()
+	c := &linuxCollector{
+		cfg:           cfg,
+		log:           zap.L().With(zap.String("collector", "euc.linux")),
+		dnsCache:      newDNSCache(nil),
+		dedup:         make(map[int]time.Time),
+		outboundDedup: make(map[string]time.Time),
 	}
-	return &linuxCollector{
-		cfg:   cfg,
-		log:   logger.With(zap.String("collector", "euc.linux")),
-		dedup: make(map[int]time.Time),
+	c.UpdateWatchList(cfg.AIEndpoints, cfg.LocalInferencePorts)
+	return c
+}
+
+// UpdateWatchList updates the live AI endpoints and local inference ports.
+func (c *linuxCollector) UpdateWatchList(endpoints []string, ports []int) {
+	c.watch.Store(&watchList{
+		endpoints: append([]string{}, endpoints...),
+		ports:     append([]int{}, ports...),
+	})
+	if c.dnsCache != nil {
+		c.dnsCache.UpdateHosts(endpoints)
 	}
+}
+
+// currentWatch returns the current endpoints and ports, falling back to cfg
+// if the collector was constructed without newOSCollector.
+func (c *linuxCollector) currentWatch() ([]string, []int) {
+	if v := c.watch.Load(); v != nil {
+		w := v.(*watchList)
+		return w.endpoints, w.ports
+	}
+	return c.cfg.AIEndpoints, c.cfg.LocalInferencePorts
+}
+
+func (c *linuxCollector) setDegraded(reason string) {
+	c.degraded.Store(true)
+	c.degradeReason.Store(reason)
+}
+
+// Health returns an error if the eBPF path is degraded.
+func (c *linuxCollector) Health() error {
+	if c.degraded.Load() {
+		if r, ok := c.degradeReason.Load().(string); ok && r != "" {
+			return fmt.Errorf("euc/linux degraded: %s", r)
+		}
+		return fmt.Errorf("euc/linux degraded")
+	}
+	return nil
 }
 
 // Start begins OS-level monitoring and sends Observations on out.
@@ -130,11 +174,17 @@ func (c *linuxCollector) Start(ctx context.Context, out chan<- Observation) erro
 	ctx, cancel := context.WithCancel(ctx)
 	c.cancel = cancel
 
+	if c.dnsCache != nil {
+		c.dnsCache.Start(ctx, 5*time.Minute)
+	}
+	go c.startLinuxDNSSniffer(ctx, out)
+
 	// --- Step 1: Load eBPF objects ----------------------------------------
 	objs := &tcpconnectObjects{}
 	if err := loadTcpconnectObjects(objs, nil); err != nil {
 		c.log.Warn("eBPF load failed; degrading to connection-table-only path",
 			zap.Error(err))
+		c.setDegraded(fmt.Sprintf("eBPF load failed: %v", err))
 		// Start gopsutil path only.
 		go c.localPortLoop(ctx, out)
 		return nil
@@ -151,6 +201,7 @@ func (c *linuxCollector) Start(ctx context.Context, out chan<- Observation) erro
 		c.log.Warn("kprobe attach failed for both tcp_v4_connect and tcp_v6_connect; degrading",
 			zap.NamedError("v4_err", kp4Err),
 			zap.NamedError("v6_err", kp6Err))
+		c.setDegraded(fmt.Sprintf("kprobe attach failed (v4: %v; v6: %v)", kp4Err, kp6Err))
 		objs.Close()
 		c.objs = nil
 		go c.localPortLoop(ctx, out)
@@ -170,6 +221,7 @@ func (c *linuxCollector) Start(ctx context.Context, out chan<- Observation) erro
 	if err != nil {
 		c.log.Warn("ringbuf reader creation failed; degrading to connection-table-only path",
 			zap.Error(err))
+		c.setDegraded(fmt.Sprintf("ringbuf reader failed: %v", err))
 		c.closeKprobes()
 		objs.Close()
 		c.objs = nil
@@ -250,8 +302,10 @@ func (c *linuxCollector) decodeEvent(raw []byte) (Observation, bool) {
 	// Extract comm string (untrusted; bound to maxCommLen, V5 / T-06-03).
 	comm := boundedCString(ev.Comm[:], maxCommLen)
 
+	endpoints, ports := c.currentWatch()
+
 	// Check whether remote host matches the AI endpoint watch list.
-	if matchHost(remoteHost, c.cfg.AIEndpoints) {
+	if matchHost(remoteHost, endpoints) {
 		return Observation{
 			ConnectedHost: remoteHost,
 			LocalPort:     remotePort,
@@ -260,8 +314,21 @@ func (c *linuxCollector) decodeEvent(raw []byte) (Observation, bool) {
 		}, true
 	}
 
-	// Check whether the local port matches the local-inference watch list.
-	if isLocalInferencePort(remotePort, c.cfg.LocalInferencePorts) {
+	if c.dnsCache != nil {
+		if host, ok := c.dnsCache.Lookup(remoteHost); ok {
+			return Observation{
+				ConnectedHost: host,
+				LocalPort:     remotePort,
+				IsLocal:       false,
+				ProcessName:   comm,
+			}, true
+		}
+	}
+
+	// Check whether the local port matches the local-inference watch list,
+	// only when the destination is a loopback address to avoid false positives
+	// on external connections to ports like 8000.
+	if ip := net.ParseIP(remoteHost); ip != nil && ip.IsLoopback() && isLocalInferencePort(remotePort, ports) {
 		return Observation{
 			ConnectedHost: remoteHost,
 			LocalPort:     remotePort,
@@ -294,18 +361,45 @@ func (c *linuxCollector) localPortLoop(ctx context.Context, out chan<- Observati
 			}
 
 			now := time.Now()
+			_, ports := c.currentWatch()
+			var toEmit []Observation
+
 			c.dedupMu.Lock()
+			if c.dedup == nil {
+				c.dedup = make(map[int]time.Time)
+			}
+			if c.outboundDedup == nil {
+				c.outboundDedup = make(map[string]time.Time)
+			}
 			// Expire stale dedup entries.
 			for port, ts := range c.dedup {
 				if now.Sub(ts) > localDedupeTTL {
 					delete(c.dedup, port)
 				}
 			}
+			for host, ts := range c.outboundDedup {
+				if now.Sub(ts) > localDedupeTTL {
+					delete(c.outboundDedup, host)
+				}
+			}
 
 			for i := range conns {
 				conn := &conns[i]
+				if conn.Status == "ESTABLISHED" && c.dnsCache != nil && conn.Raddr.IP != "" {
+					if host, ok := c.dnsCache.Lookup(conn.Raddr.IP); ok {
+						if ts, seen := c.outboundDedup[host]; !seen || now.Sub(ts) >= localDedupeTTL {
+							c.outboundDedup[host] = now
+							toEmit = append(toEmit, Observation{
+								ConnectedHost: host,
+								IsLocal:       false,
+								ProcessName:   pidToProcessName(conn.Pid),
+							})
+						}
+					}
+				}
+
 				lport := int(conn.Laddr.Port)
-				if !isLocalInferencePort(lport, c.cfg.LocalInferencePorts) {
+				if !isLocalInferencePort(lport, ports) {
 					continue
 				}
 				// Dedup: skip if seen recently.
@@ -313,26 +407,37 @@ func (c *linuxCollector) localPortLoop(ctx context.Context, out chan<- Observati
 					continue
 				}
 				c.dedup[lport] = now
-				c.dedupMu.Unlock()
-
-				obs := Observation{
+				toEmit = append(toEmit, Observation{
 					ConnectedHost: loopbackHost(conn),
 					LocalPort:     lport,
 					IsLocal:       true,
-				}
+					ProcessName:   pidToProcessName(conn.Pid),
+				})
+			}
+			c.dedupMu.Unlock()
+
+			for _, obs := range toEmit {
 				select {
 				case out <- obs:
 				case <-ctx.Done():
-					c.dedupMu.Lock() // re-acquire before deferred Unlock
-					goto done
+					return
 				}
-				c.dedupMu.Lock()
 			}
-			c.dedupMu.Unlock()
 		}
 	}
-done:
-	c.dedupMu.Unlock()
+}
+
+// pidToProcessName resolves a process name from a PID on a best-effort basis.
+func pidToProcessName(pid int32) string {
+	if pid <= 0 {
+		return ""
+	}
+	p, err := process.NewProcess(pid)
+	if err != nil {
+		return ""
+	}
+	name, _ := p.Name()
+	return name
 }
 
 // loopbackHost derives the loopback host string from a gopsutil connection.

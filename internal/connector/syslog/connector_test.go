@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -351,15 +352,20 @@ func TestSend_NilConnReturnsFailedAck(t *testing.T) {
 }
 
 func TestSend_WriteErrorReturnsFailedAck(t *testing.T) {
-	addr, _ := startTCPListener(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
 
-	c := New(Config{Server: addr, Transport: TransportTCP})
+	c := New(Config{Server: ln.Addr().String(), Transport: TransportTCP})
 	ctx := context.Background()
 	if err := c.Connect(ctx); err != nil {
+		ln.Close()
 		t.Fatalf("connect: %v", err)
 	}
 
-	// Close the connection to cause a write error
+	// Close both the listener and the connection so write + reconnect fail.
+	ln.Close()
 	c.conn.Close()
 
 	batch := &connector.SignalBatch{
@@ -412,5 +418,181 @@ func mustWriteFile(t *testing.T, path string, data []byte) {
 	t.Helper()
 	if err := writeFile(path, data); err != nil {
 		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+func TestBuildCEF_EUCContextExtensions(t *testing.T) {
+	s := sampleSignal()
+	s.Category = "euc.ai_access"
+	s.ContextJSON = []byte(`{"connected_host":"api.anthropic.com","local_port":443,"process_name":"claude.exe","username":"alice=bob"}`)
+
+	line := buildCEF(s, "argus-agent")
+	for _, want := range []string{"dhost=api.anthropic.com", "dpt=443", "sproc=claude.exe", "suser=alice_bob"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("CEF line missing %q: %q", want, line)
+		}
+	}
+}
+
+func TestSend_ReconnectsOnTCPWriteError(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	linesCh := make(chan []string, 1)
+	go func() {
+		// Accept first connection and immediately close it so write fails.
+		conn1, err := ln.Accept()
+		if err != nil {
+			linesCh <- nil
+			return
+		}
+		conn1.Close()
+
+		// Accept reconnect and read lines.
+		conn2, err := ln.Accept()
+		if err != nil {
+			linesCh <- nil
+			return
+		}
+		defer conn2.Close()
+		var lines []string
+		sc := bufio.NewScanner(conn2)
+		for sc.Scan() {
+			lines = append(lines, sc.Text())
+		}
+		linesCh <- lines
+	}()
+
+	c := New(Config{Server: ln.Addr().String(), Transport: TransportTCP})
+	if err := c.Connect(context.Background()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	// Give the server goroutine a moment to close conn1, then close client side too
+	// or send directly until write error triggers reconnect.
+	c.mu.Lock()
+	c.conn.Close()
+	c.mu.Unlock()
+
+	ack, err := c.Send(context.Background(), &connector.SignalBatch{
+		BatchID: "batch-reconn",
+		Signals: []signal.Signal{sampleSignal()},
+	})
+	c.Close()
+
+	if err != nil {
+		t.Fatalf("Send() after reconnect failed: %v", err)
+	}
+	if ack.Status != "delivered" {
+		t.Errorf("ack.Status = %q, want delivered", ack.Status)
+	}
+
+	lines := <-linesCh
+	if len(lines) != 1 {
+		t.Errorf("expected 1 line after reconnect, got %d: %v", len(lines), lines)
+	}
+}
+
+func TestConnector_ConcurrentSendClose(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(cn net.Conn) {
+				defer cn.Close()
+				sc := bufio.NewScanner(cn)
+				for sc.Scan() {
+				}
+			}(conn)
+		}
+	}()
+
+	c := New(Config{Server: ln.Addr().String(), Transport: TransportTCP})
+	if err := c.Connect(context.Background()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = c.Send(context.Background(), &connector.SignalBatch{
+				BatchID: "batch-race",
+				Signals: []signal.Signal{sampleSignal()},
+			})
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = c.Close()
+	}()
+	wg.Wait()
+}
+
+func TestConnect_InvalidFacility(t *testing.T) {
+	for _, fac := range []int{-1, 24, 100} {
+		c := New(Config{
+			Server:    "127.0.0.1:514",
+			Transport: TransportTCP,
+			Facility:  fac,
+		})
+		if err := c.Connect(context.Background()); err == nil {
+			t.Errorf("Connect() with Facility=%d should return error, got nil", fac)
+		}
+	}
+}
+
+func TestSend_RFC5424Header(t *testing.T) {
+	addr, linesCh := startTCPListener(t)
+
+	c := New(Config{
+		Server:    addr,
+		Transport: TransportTCP,
+		Facility:  16,
+		AppName:   "argus-test",
+		RFC5424:   true,
+	})
+	if err := c.Connect(context.Background()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+
+	s := sampleSignal() // SeverityHigh (syslog sev 3) -> PRI = 16*8 + 3 = 131
+	ack, err := c.Send(context.Background(), &connector.SignalBatch{
+		BatchID: "batch-rfc5424",
+		Signals: []signal.Signal{s},
+	})
+	c.Close()
+
+	if err != nil {
+		t.Fatalf("Send() error: %v", err)
+	}
+	if ack.Status != "delivered" {
+		t.Fatalf("ack.Status = %q, want delivered", ack.Status)
+	}
+
+	lines := <-linesCh
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 line, got %d", len(lines))
+	}
+	line := lines[0]
+	wantPrefix := "<131>1 2026-01-01T00:00:00Z "
+	if !strings.HasPrefix(line, wantPrefix) {
+		t.Errorf("RFC5424 line = %q, want prefix %q", line, wantPrefix)
+	}
+	if !strings.Contains(line, " argus-test - - - CEF:0|Argus|SDK|1.0|") {
+		t.Errorf("RFC5424 line missing expected appName/CEF payload: %q", line)
 	}
 }

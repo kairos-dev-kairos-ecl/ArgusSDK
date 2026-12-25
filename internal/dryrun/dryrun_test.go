@@ -297,8 +297,16 @@ func TestRun_OCSFContent_L9HTTPActivity(t *testing.T) {
 	}
 	if req, ok := ev["http_request"].(map[string]interface{}); !ok {
 		t.Error("http_request missing or not an object")
-	} else if req["url"] != "https://api.example.com/v1/chat" {
-		t.Errorf("http_request.url = %v, want URL from ContextJSON", req["url"])
+	} else {
+		if req["http_method"] != "POST" {
+			t.Errorf("http_request.http_method = %v, want POST", req["http_method"])
+		}
+		urlObj, ok := req["url"].(map[string]interface{})
+		if !ok {
+			t.Errorf("http_request.url missing or not an object: %v", req["url"])
+		} else if urlObj["url_string"] != "https://api.example.com/v1/chat" {
+			t.Errorf("http_request.url.url_string = %v, want URL from ContextJSON", urlObj["url_string"])
+		}
 	}
 }
 
@@ -446,4 +454,56 @@ func filterErrors(errs []dryrun.ValidationError, stage string) []dryrun.Validati
 		}
 	}
 	return out
+}
+
+func TestRun_OCSFContent_EUC_DNSAndNetwork(t *testing.T) {
+	path := writeSignalsFile(t, []map[string]interface{}{
+		{
+			"signal_id":    "sig-euc-dns",
+			"layer":        9,
+			"category":     "euc.ai_access",
+			"severity":     3,
+			"timestamp":    time.Now().UTC().Format(time.RFC3339),
+			"context_json": `{"connected_host":"api.anthropic.com","process_name":"claude.exe","username":"alice"}`,
+		},
+		{
+			"signal_id":    "sig-euc-net",
+			"layer":        9,
+			"category":     "euc.local_inference",
+			"severity":     2,
+			"timestamp":    time.Now().UTC().Format(time.RFC3339),
+			"context_json": `{"connected_host":"127.0.0.1","local_port":11434,"process_name":"ollama","username":"bob"}`,
+		},
+	})
+
+	outDir := t.TempDir()
+	report, err := dryrun.Run(dryrun.Config{
+		InputFile:           path,
+		OutputDir:           outDir,
+		MapperAgentHostname: "test-host",
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if report.OCSFValid != 2 {
+		t.Errorf("OCSFValid = %d, want 2; errors: %v", report.OCSFValid, report.Errors)
+	}
+
+	ocsfData, _ := os.ReadFile(report.OCSFJSONFile)
+	var events []map[string]interface{}
+	if err := json.Unmarshal(ocsfData, &events); err != nil || len(events) != 2 {
+		t.Fatalf("OCSF output invalid or count != 2: %v", err)
+	}
+
+	if int(events[0]["class_uid"].(float64)) != int(ocsf.ClassDNSActivity) {
+		t.Errorf("events[0].class_uid = %v, want %d", events[0]["class_uid"], ocsf.ClassDNSActivity)
+	}
+	if meta, ok := events[0]["metadata"].(map[string]interface{}); ok {
+		if _, ok := meta["logged_time"].(float64); !ok {
+			t.Errorf("metadata.logged_time = %T, want JSON number (integer)", meta["logged_time"])
+		}
+	}
+	if int(events[1]["class_uid"].(float64)) != int(ocsf.ClassNetworkActivity) {
+		t.Errorf("events[1].class_uid = %v, want %d", events[1]["class_uid"], ocsf.ClassNetworkActivity)
+	}
 }

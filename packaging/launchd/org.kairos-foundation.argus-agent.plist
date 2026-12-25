@@ -5,6 +5,9 @@
     <key>Label</key>
     <string>org.kairos-foundation.argus-agent</string>
 
+    <key>UserName</key>
+    <string>_argus-agent</string>
+
     <key>ProgramArguments</key>
     <array>
         <string>/usr/local/bin/argus-agent</string>

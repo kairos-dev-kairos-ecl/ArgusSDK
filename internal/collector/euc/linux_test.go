@@ -248,3 +248,174 @@ func TestLinuxCollector_ContextCancel(t *testing.T) {
 		t.Skip("ARGUS_SKIP_ROOT_TESTS set — skipping privileged assertions")
 	}
 }
+
+// TestDecodeEvent_LoopbackGuard verifies that isLocalInferencePort only triggers
+// when the destination IP is a loopback address, preventing false positives on
+// external connections to ports like 8000.
+func TestDecodeEvent_LoopbackGuard(t *testing.T) {
+	cfg := Config{
+		LocalInferencePorts: []int{8000},
+	}
+	lc := &linuxCollector{cfg: cfg, dedup: make(map[int]time.Time)}
+	lc.UpdateWatchList(nil, []int{8000})
+
+	buildRaw := func(daddr [4]byte, port uint16) []byte {
+		raw := make([]byte, connectEventSize)
+		binary.NativeEndian.PutUint32(raw[0:4], 1234)
+		binary.BigEndian.PutUint16(raw[4:6], port)
+		binary.NativeEndian.PutUint16(raw[6:8], 2) // AF_INET
+		copy(raw[8:12], []byte{127, 0, 0, 1})
+		copy(raw[24:28], daddr[:])
+		copy(raw[40:], []byte("python3\x00"))
+		return raw
+	}
+
+	// External IP on port 8000 must NOT match as local inference.
+	if obs, matched := lc.decodeEvent(buildRaw([4]byte{93, 184, 216, 34}, 8000)); matched {
+		t.Fatalf("external IP on port 8000 should not match as local inference, got %+v", obs)
+	}
+
+	// Loopback IP on port 8000 MUST match as local inference.
+	obs, matched := lc.decodeEvent(buildRaw([4]byte{127, 0, 0, 1}, 8000))
+	if !matched || !obs.IsLocal || obs.LocalPort != 8000 {
+		t.Fatalf("127.0.0.1:8000 should match as local inference, got obs=%+v matched=%v", obs, matched)
+	}
+}
+
+// TestLinuxCollector_UpdateWatchListAndHealth verifies hot-reload and Health()
+// reporting of degraded state.
+func TestLinuxCollector_UpdateWatchListAndHealth(t *testing.T) {
+	lc := newOSCollector(Config{LocalInferencePorts: []int{11434}}).(*linuxCollector)
+	if err := lc.Health(); err != nil {
+		t.Fatalf("initial Health() = %v; want nil", err)
+	}
+
+	lc.UpdateWatchList([]string{"api.anthropic.com"}, []int{9999})
+	eps, ports := lc.currentWatch()
+	if len(eps) != 1 || eps[0] != "api.anthropic.com" {
+		t.Fatalf("endpoints after UpdateWatchList = %v; want [api.anthropic.com]", eps)
+	}
+	if len(ports) != 1 || ports[0] != 9999 {
+		t.Fatalf("ports after UpdateWatchList = %v; want [9999]", ports)
+	}
+
+	lc.setDegraded("eBPF load failed: operation not permitted")
+	if err := lc.Health(); err == nil {
+		t.Fatal("Health() = nil after setDegraded; want descriptive error")
+	}
+}
+
+func TestParseDNSQueryName(t *testing.T) {
+	t.Parallel()
+
+	// Build a valid DNS query for "api.OpenAI.com".
+	valid := []byte{
+		0x12, 0x34, // ID
+		0x01, 0x00, // Flags: standard query (QR=0)
+		0x00, 0x01, // QDCOUNT = 1
+		0x00, 0x00, // ANCOUNT
+		0x00, 0x00, // NSCOUNT
+		0x00, 0x00, // ARCOUNT
+		3, 'a', 'p', 'i',
+		6, 'O', 'p', 'e', 'n', 'A', 'I',
+		3, 'c', 'o', 'm',
+		0,          // root terminator
+		0x00, 0x01, // QTYPE A
+		0x00, 0x01, // QCLASS IN
+	}
+	if name, ok := parseDNSQueryName(valid); !ok || name != "api.openai.com" {
+		t.Fatalf("parseDNSQueryName(valid) = (%q, %v); want (\"api.openai.com\", true)", name, ok)
+	}
+
+	// QR=1 (response) must be rejected.
+	resp := append([]byte(nil), valid...)
+	resp[2] |= 0x80
+	if name, ok := parseDNSQueryName(resp); ok {
+		t.Fatalf("expected QR=1 response to be rejected, got (%q, %v)", name, ok)
+	}
+
+	// QDCOUNT=0 must be rejected.
+	noQ := append([]byte(nil), valid...)
+	noQ[5] = 0
+	if name, ok := parseDNSQueryName(noQ); ok {
+		t.Fatalf("expected QDCOUNT=0 to be rejected, got (%q, %v)", name, ok)
+	}
+
+	// Truncated header / truncated label must be rejected.
+	if _, ok := parseDNSQueryName(valid[:11]); ok {
+		t.Fatal("expected short header to be rejected")
+	}
+	if _, ok := parseDNSQueryName(valid[:18]); ok {
+		t.Fatal("expected truncated label to be rejected")
+	}
+
+	// Compression pointer (0xC0) must be rejected.
+	ptr := []byte{
+		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0,
+		0xC0, 0x0C,
+	}
+	if _, ok := parseDNSQueryName(ptr); ok {
+		t.Fatal("expected compression pointer to be rejected")
+	}
+}
+
+func TestDecodeEvent_DNSCacheMatch(t *testing.T) {
+	t.Parallel()
+
+	dc := newDNSCache(func(ctx context.Context, host string) ([]string, error) {
+		if host == "api.openai.com" {
+			return []string{"52.2.3.4"}, nil
+		}
+		return nil, os.ErrNotExist
+	})
+	dc.UpdateHosts([]string{"openai.com"})
+	dc.Refresh(context.Background())
+
+	lc := &linuxCollector{
+		cfg:           Config{AIEndpoints: []string{"openai.com"}},
+		dnsCache:      dc,
+		dedup:         make(map[int]time.Time),
+		outboundDedup: make(map[string]time.Time),
+	}
+	lc.watch.Store(&watchList{endpoints: []string{"openai.com"}})
+
+	raw := make([]byte, connectEventSize)
+	binary.NativeEndian.PutUint32(raw[0:4], 1234)
+	binary.BigEndian.PutUint16(raw[4:6], 443)
+	binary.NativeEndian.PutUint16(raw[6:8], 2) // AF_INET
+	copy(raw[8:12], []byte{127, 0, 0, 1})
+	copy(raw[24:28], []byte{52, 2, 3, 4})
+	copy(raw[40:], []byte("curl\x00"))
+
+	obs, matched := lc.decodeEvent(raw)
+	if !matched {
+		t.Fatal("expected decodeEvent to match 52.2.3.4 via dnsCache")
+	}
+	if obs.IsLocal || obs.ConnectedHost != "api.openai.com" || obs.ProcessName != "curl" {
+		t.Fatalf("unexpected observation: %+v", obs)
+	}
+}
+
+func TestLinuxCollector_UpdateWatchListPropagatesToDNSCache(t *testing.T) {
+	t.Parallel()
+
+	dc := newDNSCache(func(ctx context.Context, host string) ([]string, error) {
+		if host == "api.anthropic.com" {
+			return []string{"160.79.104.10"}, nil
+		}
+		return nil, os.ErrNotExist
+	})
+	lc := &linuxCollector{
+		dnsCache:      dc,
+		dedup:         make(map[int]time.Time),
+		outboundDedup: make(map[string]time.Time),
+	}
+
+	lc.UpdateWatchList([]string{"anthropic.com"}, []int{11434})
+	dc.Refresh(context.Background())
+
+	host, ok := lc.dnsCache.Lookup("160.79.104.10")
+	if !ok || host != "api.anthropic.com" {
+		t.Fatalf("dnsCache.Lookup = (%q, %v); want (\"api.anthropic.com\", true)", host, ok)
+	}
+}

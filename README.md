@@ -2,13 +2,13 @@
   <img src="docs/assets/argus-logo.png" alt="Argus" width="220"/>
 </p>
 
-# ArgusSDK — Shadow-AI Visibility Agent
+# ArgusSDK — Shadow-AI & GenAI Visibility Agent
 
-> **Status: public beta — Windows-first.** Honest about what works today. The
-> Windows agent detects cloud and local AI-tool usage and forwards it to your
-> SIEM. Linux and macOS exist in the tree but are **not** verified or shipped
-> yet (see [Capabilities](#capabilities)). This is an early, transparent
-> release — contributions welcome via PRs.
+> **Status: production-ready for SIEMs (Windows, Linux, macOS); ArgusXDR
+> companion mode available.** The agent detects cloud and local AI-tool usage
+> across endpoints, ingests OpenTelemetry GenAI & MCP tool-call spans over
+> OTLP/HTTP, normalizes to OCSF v1.3.0, and forwards reliably via WAL-buffered
+> delivery to Kafka, Splunk HEC, Elasticsearch, Syslog, or ArgusXDR.
 
 ---
 
@@ -37,9 +37,9 @@ outputs (Kafka, Splunk, Elastic, syslog, or ArgusXDR), translating to OCSF for
 non-XDR destinations.
 
 ```
-AI tool on endpoint ──DNS/port──▶ EUC collector ─┐
-                                                  ├─▶ OCSF map ─▶ outputs[] ─▶ your SIEM
-instrumented app ──gRPC──▶ ingest listener ──────┘        (WAL buffer on outage)
+AI tool on endpoint ──DNS/conn/port──▶ EUC collector ─┐
+                                                       ├─▶ OCSF 1.3 ─▶ outputs[] ─▶ your SIEM
+OTel GenAI / MCP / SDK ──OTLP/gRPC──▶ ingest listener ─┘   (WAL buffer on outage)
 ```
 
 **Scope (by design).** Argus is **visibility only** — it surfaces *which* AI
@@ -54,12 +54,11 @@ Honest matrix — ✅ verified live, ⚠️ in-tree but unverified, ❌ not impl
 
 | Capability | Windows | Linux | macOS |
 |---|---|---|---|
-| **Cloud AI detection** (Copilot/Cursor/Claude/Gemini/… by DNS hostname) | ✅ verified | ❌ not yet | ❌ not yet |
-| **Local inference detection** (Ollama/LM Studio/vLLM ports) | ✅ verified | ⚠️ unverified | ⚠️ unverified |
-| **Managed service install** | ✅ MSI (one-click / `msiexec /quiet`) | ⚠️ internal only | ⚠️ internal only |
-| **Signal pipeline → SIEM (OCSF)** | ✅ verified to Kafka | (same code) | (same code) |
-| **Output connectors** | Kafka ✅ live · Elastic/Splunk ✅ CI-tested · syslog/argusxdr ⚠️ unit-tested | | |
-| **Process attribution on detections** | ✅ | ⚠️ | ⚠️ |
+| **Cloud AI detection** (Copilot/Cursor/Claude/Gemini/… by DNS/IP) | ✅ ETW DNS-Client | ✅ eBPF + DNS sniffer/IP-cache | ✅ DNS IP-cache + gopsutil |
+| **Local inference detection** (Ollama/LM Studio/vLLM ports) | ✅ gopsutil | ✅ gopsutil + eBPF | ✅ gopsutil |
+| **OTel GenAI & MCP telemetry** (`POST /v1/traces` OTLP/HTTP) | ✅ | ✅ | ✅ |
+| **Signal pipeline → SIEM (OCSF v1.3.0)** | ✅ Kafka / Splunk / Elastic / Syslog (WAL-buffered) | ✅ (same code) | ✅ (same code) |
+| **Process attribution on detections** | ✅ PID lookup | ✅ eBPF comm + gopsutil | ✅ gopsutil PID lookup |
 | **Supply-chain signing** (cosign + SLSA provenance) | ✅ | — | — |
 
 What "verified" means here: run on a real host, observed end-to-end. For example

@@ -865,3 +865,129 @@ func TestSend_AllUnmappableStillDelivered(t *testing.T) {
 		t.Errorf("POST count = %d, want 0 (no /_bulk POSTs for empty payload)", n)
 	}
 }
+
+// TestElasticConnector_EUCAIAccessECSFields verifies that an euc.ai_access signal
+// preserves the 8 base ECS keys, the full "ocsf" envelope, and searchable ECS fields.
+func TestElasticConnector_EUCAIAccessECSFields(t *testing.T) {
+	var capturedDoc map[string]interface{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			clusterInfoOK(w)
+		case "/_bulk":
+			body, _ := io.ReadAll(r.Body)
+			lines := strings.Split(strings.TrimSpace(string(body)), "\n")
+			if len(lines) >= 2 {
+				_ = json.Unmarshal([]byte(lines[1]), &capturedDoc)
+			}
+			bulkSuccess(w)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := elastic.NewWithClient(elastic.Config{
+		Endpoint: srv.URL,
+		APIKey:   "id:key",
+		Index:    "argus-signals",
+	}, srv.Client())
+
+	if err := c.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+
+	s := signal.Signal{
+		SignalID:    "sig-euc-001",
+		TraceID:     "trace-euc-001",
+		SpanID:      "span-euc-001",
+		Layer:       signal.L9APIGateway,
+		Category:    "euc.ai_access",
+		Severity:    signal.SeverityMedium,
+		AppID:       "euc-watcher",
+		Timestamp:   time.Now().UTC(),
+		ContextJSON: []byte(`{"connected_host":"api.anthropic.com","process_name":"claude.exe","username":"alice"}`),
+	}
+	ack, err := c.Send(context.Background(), &connector.SignalBatch{
+		BatchID:    "batch-euc",
+		InstanceID: "inst-euc",
+		Signals:    []signal.Signal{s},
+		UseOCSF:    true,
+	})
+	if err != nil {
+		t.Fatalf("Send failed: %v", err)
+	}
+	if ack.Status != "delivered" {
+		t.Fatalf("ack.Status = %q, want delivered", ack.Status)
+	}
+
+	if capturedDoc == nil {
+		t.Fatal("capturedDoc is nil")
+	}
+	if capturedDoc["event.code"] != "4003" {
+		t.Errorf("event.code = %v, want 4003", capturedDoc["event.code"])
+	}
+	if capturedDoc["dns.question.name"] != "api.anthropic.com" {
+		t.Errorf("dns.question.name = %v, want api.anthropic.com", capturedDoc["dns.question.name"])
+	}
+	if capturedDoc["destination.domain"] != "api.anthropic.com" {
+		t.Errorf("destination.domain = %v, want api.anthropic.com", capturedDoc["destination.domain"])
+	}
+	if capturedDoc["process.name"] != "claude.exe" {
+		t.Errorf("process.name = %v, want claude.exe", capturedDoc["process.name"])
+	}
+	if capturedDoc["user.name"] != "alice" {
+		t.Errorf("user.name = %v, want alice", capturedDoc["user.name"])
+	}
+	if capturedDoc["trace.id"] != "trace-euc-001" {
+		t.Errorf("trace.id = %v, want trace-euc-001", capturedDoc["trace.id"])
+	}
+	if _, ok := capturedDoc["ocsf"]; !ok {
+		t.Error("expected 'ocsf' object in document")
+	}
+}
+
+// TestElasticConnector_SendBulkErrorDetail verifies that /_bulk item error type
+// and reason are surfaced in both the returned error and DeliveryAck.Error.
+func TestElasticConnector_SendBulkErrorDetail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			clusterInfoOK(w)
+		case "/_bulk":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"took":5,"errors":true,"items":[{"index":{"error":{"type":"mapper_parsing_exception","reason":"failed to parse field [event.code]"},"status":400}}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := elastic.NewWithClient(elastic.Config{
+		Endpoint: srv.URL,
+		APIKey:   "id:key",
+		Index:    "argus-signals",
+	}, srv.Client())
+
+	if err := c.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+
+	ack, err := c.Send(context.Background(), makeBatch(1))
+	if err == nil {
+		t.Fatal("expected non-nil error, got nil")
+	}
+	if ack == nil || ack.Status != "failed" {
+		t.Fatalf("expected failed ack, got %+v", ack)
+	}
+	for _, want := range []string{"mapper_parsing_exception", "failed to parse field [event.code]"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err.Error() = %q, want substring %q", err.Error(), want)
+		}
+		if !strings.Contains(ack.Error, want) {
+			t.Errorf("ack.Error = %q, want substring %q", ack.Error, want)
+		}
+	}
+}

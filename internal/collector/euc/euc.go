@@ -80,6 +80,18 @@ type OSCollector interface {
 	Close() error
 }
 
+// WatchListUpdater is an optional interface implemented by OSCollectors that
+// support live hot-reload of watched AI endpoints and local inference ports.
+type WatchListUpdater interface {
+	UpdateWatchList(endpoints []string, ports []int)
+}
+
+// HealthReporter is an optional interface implemented by OSCollectors that
+// can report degraded or unhealthy state.
+type HealthReporter interface {
+	Health() error
+}
+
 // Collector wraps an OSCollector and translates Observations to signal.Batch
 // values emitted on the shared ingest channel.
 type Collector struct {
@@ -191,8 +203,12 @@ func (c *Collector) fanOut(ctx context.Context, obs <-chan Observation, out chan
 	}
 }
 
-// Health returns nil if the OS collector is running.
+// Health returns nil if the OS collector is healthy, or a descriptive error if
+// the underlying OS collector implements HealthReporter and reports degradation.
 func (c *Collector) Health(ctx context.Context) error {
+	if hr, ok := c.impl.(HealthReporter); ok {
+		return hr.Health()
+	}
 	return nil
 }
 
@@ -201,13 +217,19 @@ func (c *Collector) Close() error {
 	return c.impl.Close()
 }
 
-// UpdateWatchList atomically updates the list of AI endpoints and local inference ports.
+// UpdateWatchList atomically updates the list of AI endpoints and local inference ports,
+// propagating the update to the underlying OSCollector if it implements WatchListUpdater.
 // Copies are made to prevent race conditions on the caller's slices.
 func (c *Collector) UpdateWatchList(endpoints []string, ports []int) {
+	epCopy := append([]string{}, endpoints...)
+	portCopy := append([]int{}, ports...)
 	c.watch.Store(&watchList{
-		endpoints: append([]string{}, endpoints...),
-		ports:     append([]int{}, ports...),
+		endpoints: epCopy,
+		ports:     portCopy,
 	})
+	if u, ok := c.impl.(WatchListUpdater); ok {
+		u.UpdateWatchList(epCopy, portCopy)
+	}
 }
 
 // WatchList returns the current list of AI endpoints and local inference ports.

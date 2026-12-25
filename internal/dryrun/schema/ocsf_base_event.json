@@ -9,7 +9,7 @@
     "class_uid": {
       "type": "integer",
       "minimum": 1000,
-      "description": "OCSF class identifier. ArgusSDK emits 1004/1005/2004/4002/6001/6003/6005."
+      "description": "OCSF class identifier. ArgusSDK emits 1004/1005/2004/4001/4002/4003/6001/6003/6005."
     },
     "category_uid": {
       "type": "integer",
@@ -63,6 +63,14 @@
         },
         "uid": {
           "type": "string"
+        },
+        "logged_time": {
+          "type": "integer",
+          "description": "Unix epoch milliseconds when the event was logged."
+        },
+        "profiles": {
+          "type": "array",
+          "description": "OCSF profiles applied to the event."
         }
       }
     }

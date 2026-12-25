@@ -163,3 +163,61 @@ func TestWindowsCollectorIdempotentClose(t *testing.T) {
 		}
 	}
 }
+
+// TestWindowsDNSSeenEviction verifies that dnsSeen evicts entries older than dnsDedupTTL.
+func TestWindowsDNSSeenEviction(t *testing.T) {
+	c := &windowsCollector{
+		dnsSeen: map[string]time.Time{
+			"stale1.openai.com": time.Now().Add(-dnsDedupTTL - time.Second),
+			"stale2.openai.com": time.Now().Add(-2 * dnsDedupTTL),
+			"fresh.openai.com":  time.Now(),
+		},
+	}
+
+	if seen := c.dnsSeenRecently("new.openai.com"); seen {
+		t.Fatal("expected new host to not be seen recently")
+	}
+
+	c.dnsMu.Lock()
+	defer c.dnsMu.Unlock()
+	if _, ok := c.dnsSeen["stale1.openai.com"]; ok {
+		t.Error("stale1.openai.com should have been evicted")
+	}
+	if _, ok := c.dnsSeen["stale2.openai.com"]; ok {
+		t.Error("stale2.openai.com should have been evicted")
+	}
+	if _, ok := c.dnsSeen["fresh.openai.com"]; !ok {
+		t.Error("fresh.openai.com should be retained")
+	}
+}
+
+// TestWindowsLocalSeenDedupAndHealth verifies cross-poll local dedup, watch list
+// hot-reload, and Health() degraded reporting.
+func TestWindowsLocalSeenDedupAndHealth(t *testing.T) {
+	c := newOSCollector(Config{AIEndpoints: []string{"api.openai.com"}}).(*windowsCollector)
+	if err := c.Health(); err != nil {
+		t.Fatalf("initial Health() = %v; want nil", err)
+	}
+
+	now := time.Now()
+	if c.localSeenRecently("127.0.0.1:11434", now) {
+		t.Fatal("first localSeenRecently should return false")
+	}
+	if !c.localSeenRecently("127.0.0.1:11434", now.Add(5*time.Second)) {
+		t.Fatal("second localSeenRecently within TTL should return true")
+	}
+	if c.localSeenRecently("127.0.0.1:11434", now.Add(localDedupeTTL+time.Second)) {
+		t.Fatal("localSeenRecently after TTL expiry should return false")
+	}
+
+	c.UpdateWatchList([]string{"api.anthropic.com"}, []int{1234})
+	eps, ports := c.currentWatch()
+	if len(eps) != 1 || eps[0] != "api.anthropic.com" || len(ports) != 1 || ports[0] != 1234 {
+		t.Fatalf("unexpected watch list after UpdateWatchList: %v %v", eps, ports)
+	}
+
+	c.setDegraded("ETW consumer start failed: access denied")
+	if err := c.Health(); err == nil {
+		t.Fatal("Health() = nil after setDegraded; want error")
+	}
+}

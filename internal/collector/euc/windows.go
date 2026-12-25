@@ -29,9 +29,9 @@ package euc
 import (
 	"context"
 	"fmt"
-	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -71,6 +71,10 @@ const (
 	// window, so an app re-resolving an AI endpoint doesn't flood signals.
 	dnsDedupTTL = 60 * time.Second
 
+	// localDedupeTTL suppresses repeat detections of the same local-inference
+	// port across gopsutil polls within this window.
+	localDedupeTTL = 30 * time.Second
+
 	// gopsutilInterval is how often the local-inference port sampler polls
 	// the OS connection table (via gopsutil, no elevation required).
 	gopsutilInterval = 5 * time.Second
@@ -89,17 +93,63 @@ type windowsCollector struct {
 	once   sync.Once
 	cancel context.CancelFunc
 
+	watch         atomic.Value // holds *watchList
+	degraded      atomic.Bool
+	degradeReason atomic.Value // holds string
+
 	// dnsSeen dedups recent DNS detections by hostname (see dnsDedupTTL).
 	dnsMu   sync.Mutex
 	dnsSeen map[string]time.Time
+
+	// localSeen dedups recent local-port detections across polls (see localDedupeTTL).
+	localMu   sync.Mutex
+	localSeen map[string]time.Time
 }
 
 // newOSCollector returns the Windows ETW + gopsutil OSCollector.
 func newOSCollector(cfg Config) OSCollector {
-	return &windowsCollector{
-		cfg: cfg,
-		log: zap.L().With(zap.String("collector", "euc/windows")),
+	c := &windowsCollector{
+		cfg:       cfg,
+		log:       zap.L().With(zap.String("collector", "euc/windows")),
+		dnsSeen:   make(map[string]time.Time),
+		localSeen: make(map[string]time.Time),
 	}
+	c.UpdateWatchList(cfg.AIEndpoints, cfg.LocalInferencePorts)
+	return c
+}
+
+// UpdateWatchList updates the live AI endpoints and local inference ports.
+func (c *windowsCollector) UpdateWatchList(endpoints []string, ports []int) {
+	c.watch.Store(&watchList{
+		endpoints: append([]string{}, endpoints...),
+		ports:     append([]int{}, ports...),
+	})
+}
+
+// currentWatch returns the current endpoints and ports, falling back to cfg
+// if the collector was constructed without newOSCollector.
+func (c *windowsCollector) currentWatch() ([]string, []int) {
+	if v := c.watch.Load(); v != nil {
+		w := v.(*watchList)
+		return w.endpoints, w.ports
+	}
+	return c.cfg.AIEndpoints, c.cfg.LocalInferencePorts
+}
+
+func (c *windowsCollector) setDegraded(reason string) {
+	c.degraded.Store(true)
+	c.degradeReason.Store(reason)
+}
+
+// Health returns an error if the ETW path is degraded.
+func (c *windowsCollector) Health() error {
+	if c.degraded.Load() {
+		if r, ok := c.degradeReason.Load().(string); ok && r != "" {
+			return fmt.Errorf("euc/windows degraded: %s", r)
+		}
+		return fmt.Errorf("euc/windows degraded")
+	}
+	return nil
 }
 
 // Start begins ETW monitoring (if accessible) and the gopsutil local-port
@@ -124,21 +174,34 @@ func (c *windowsCollector) startETW(ctx context.Context, out chan<- Observation)
 
 	// EnableProvider starts the session (auto-handles ERROR_ALREADY_EXISTS by
 	// stopping the stale session and restarting — see golang-etw producer.go).
-	if err := s.EnableProvider(etw.MustParseProvider(kernelNetworkProvider)); err != nil {
-		c.log.Warn("ETW provider enable failed; ETW path degraded (no crash)",
+	// Do not return early if Kernel-Network fails — still attempt DNS-Client.
+	knErr := s.EnableProvider(etw.MustParseProvider(kernelNetworkProvider))
+	if knErr != nil {
+		c.log.Warn("ETW provider enable failed",
 			zap.String("provider", kernelNetworkProvider),
-			zap.Error(err),
+			zap.Error(knErr),
 		)
-		return
 	}
 
 	// DNS-Client provider: gives us the queried hostname so cloud AI services are
 	// detected by name. Degrade (keep kernel-network + local ports) if it fails.
-	if err := s.EnableProvider(etw.MustParseProvider(dnsClientProvider)); err != nil {
+	dnsErr := s.EnableProvider(etw.MustParseProvider(dnsClientProvider))
+	if dnsErr != nil {
 		c.log.Warn("DNS-Client ETW provider enable failed; cloud-AI hostname detection degraded",
 			zap.String("provider", dnsClientProvider),
-			zap.Error(err),
+			zap.Error(dnsErr),
 		)
+		c.setDegraded(fmt.Sprintf("DNS-Client ETW provider failed: %v", dnsErr))
+	}
+
+	if knErr != nil && dnsErr != nil {
+		c.log.Warn("all ETW providers failed; ETW path degraded (no crash)")
+		c.setDegraded(fmt.Sprintf("all ETW providers failed (kernel-network: %v; dns-client: %v)", knErr, dnsErr))
+		_ = s.Stop()
+		return
+	}
+	if knErr != nil {
+		c.setDegraded(fmt.Sprintf("Kernel-Network ETW provider failed: %v", knErr))
 	}
 
 	cons := etw.NewRealTimeConsumer(ctx)
@@ -160,6 +223,7 @@ func (c *windowsCollector) startETW(ctx context.Context, out chan<- Observation)
 		c.log.Warn("ETW consumer start failed; ETW path degraded (no crash)",
 			zap.Error(err),
 		)
+		c.setDegraded(fmt.Sprintf("ETW consumer start failed: %v", err))
 		_ = s.Stop()
 		return
 	}
@@ -193,7 +257,8 @@ func (c *windowsCollector) handleDNSEvent(e *etw.Event, out chan<- Observation, 
 	}
 	// Normalize the trailing dot some resolvers include (untrusted input).
 	qname := strings.TrimSuffix(boundedField(e, "QueryName"), ".")
-	if qname == "" || !matchHost(qname, c.cfg.AIEndpoints) {
+	endpoints, _ := c.currentWatch()
+	if qname == "" || !matchHost(qname, endpoints) {
 		return
 	}
 	if c.dnsSeenRecently(qname) {
@@ -222,6 +287,11 @@ func (c *windowsCollector) dnsSeenRecently(host string) bool {
 	if c.dnsSeen == nil {
 		c.dnsSeen = make(map[string]time.Time)
 	}
+	for k, t := range c.dnsSeen {
+		if now.Sub(t) >= dnsDedupTTL {
+			delete(c.dnsSeen, k)
+		}
+	}
 	if t, ok := c.dnsSeen[key]; ok && now.Sub(t) < dnsDedupTTL {
 		return true
 	}
@@ -248,7 +318,9 @@ func (c *windowsCollector) handleNetworkEvent(e *etw.Event, out chan<- Observati
 	localPort := parsePort(localPortStr)
 
 	// If neither the remote host nor the local port is interesting, skip early.
-	matched := matchHost(remoteAddr, c.cfg.AIEndpoints) || isLocalInferencePort(localPort, c.cfg.LocalInferencePorts)
+	endpoints, ports := c.currentWatch()
+	isLocal := isLocalInferencePort(localPort, ports)
+	matched := matchHost(remoteAddr, endpoints) || isLocal
 	if !matched {
 		return
 	}
@@ -260,7 +332,7 @@ func (c *windowsCollector) handleNetworkEvent(e *etw.Event, out chan<- Observati
 	obs := Observation{
 		ConnectedHost: remoteAddr,
 		LocalPort:     localPort,
-		IsLocal:       isLocalInferencePort(localPort, c.cfg.LocalInferencePorts),
+		IsLocal:       isLocal,
 		ProcessName:   procName,
 		Username:      "", // best-effort: empty acceptable (contract)
 	}
@@ -291,7 +363,8 @@ func (c *windowsCollector) gopsutilLoop(ctx context.Context, out chan<- Observat
 // sampleLocalPorts queries the connection table for watched local-inference
 // ports and emits Observation{IsLocal:true} for each match.
 func (c *windowsCollector) sampleLocalPorts(ctx context.Context, out chan<- Observation) {
-	if len(c.cfg.LocalInferencePorts) == 0 {
+	_, ports := c.currentWatch()
+	if len(ports) == 0 {
 		return
 	}
 
@@ -302,25 +375,24 @@ func (c *windowsCollector) sampleLocalPorts(ctx context.Context, out chan<- Obse
 		return
 	}
 
-	seen := make(map[string]struct{})
+	now := time.Now()
 	for i := range conns {
 		conn := &conns[i]
 		localPort := int(conn.Laddr.Port)
-		if !isLocalInferencePort(localPort, c.cfg.LocalInferencePorts) {
+		if !isLocalInferencePort(localPort, ports) {
 			continue
 		}
 
 		key := fmt.Sprintf("%s:%d", conn.Laddr.IP, localPort)
-		if _, ok := seen[key]; ok {
+		if c.localSeenRecently(key, now) {
 			continue
 		}
-		seen[key] = struct{}{}
 
 		obs := Observation{
-			ConnectedHost: net.JoinHostPort("127.0.0.1", "0"),
+			ConnectedHost: "127.0.0.1",
 			LocalPort:     localPort,
 			IsLocal:       true,
-			ProcessName:   "", // best-effort: PID-to-name skipped here (no process enum)
+			ProcessName:   pidToName(uint32(conn.Pid)),
 			Username:      "",
 		}
 
@@ -330,6 +402,26 @@ func (c *windowsCollector) sampleLocalPorts(ctx context.Context, out chan<- Obse
 			return
 		}
 	}
+}
+
+// localSeenRecently reports whether key was already emitted within localDedupeTTL,
+// evicting expired entries and recording key as seen otherwise.
+func (c *windowsCollector) localSeenRecently(key string, now time.Time) bool {
+	c.localMu.Lock()
+	defer c.localMu.Unlock()
+	if c.localSeen == nil {
+		c.localSeen = make(map[string]time.Time)
+	}
+	for k, t := range c.localSeen {
+		if now.Sub(t) >= localDedupeTTL {
+			delete(c.localSeen, k)
+		}
+	}
+	if t, ok := c.localSeen[key]; ok && now.Sub(t) < localDedupeTTL {
+		return true
+	}
+	c.localSeen[key] = now
+	return false
 }
 
 // Close stops the ETW consumer, session, and gopsutil ticker goroutine.

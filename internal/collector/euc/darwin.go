@@ -29,9 +29,11 @@ package euc
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	gnet "github.com/shirou/gopsutil/v4/net"
+	"github.com/shirou/gopsutil/v4/process"
 	"go.uber.org/zap"
 )
 
@@ -71,6 +73,9 @@ type darwinCollector struct {
 	log      *zap.Logger
 	interval time.Duration
 
+	watch    atomic.Value // holds *watchList
+	dnsCache *dnsCache
+
 	cancel context.CancelFunc
 	once   sync.Once
 
@@ -80,17 +85,41 @@ type darwinCollector struct {
 
 // newOSCollector returns the macOS no-root established-connection sampler.
 func newOSCollector(cfg Config) OSCollector {
-	log, err := zap.NewProduction()
-	if err != nil {
-		// If logger creation fails, use a no-op logger. Collector must not crash.
-		log = zap.NewNop()
-	}
-	return &darwinCollector{
+	c := &darwinCollector{
 		cfg:      cfg,
-		log:      log.Named("euc.darwin"),
+		log:      zap.L().Named("euc.darwin"),
 		interval: defaultPollInterval,
+		dnsCache: newDNSCache(nil),
 		seen:     make(map[connKey]seenEntry),
 	}
+	c.UpdateWatchList(cfg.AIEndpoints, cfg.LocalInferencePorts)
+	return c
+}
+
+// UpdateWatchList updates the live AI endpoints and local inference ports.
+func (c *darwinCollector) UpdateWatchList(endpoints []string, ports []int) {
+	c.watch.Store(&watchList{
+		endpoints: append([]string{}, endpoints...),
+		ports:     append([]int{}, ports...),
+	})
+	if c.dnsCache != nil {
+		c.dnsCache.UpdateHosts(endpoints)
+	}
+}
+
+// currentWatch returns the current endpoints and ports, falling back to cfg
+// if the collector was constructed without newOSCollector.
+func (c *darwinCollector) currentWatch() ([]string, []int) {
+	if v := c.watch.Load(); v != nil {
+		w := v.(*watchList)
+		return w.endpoints, w.ports
+	}
+	return c.cfg.AIEndpoints, c.cfg.LocalInferencePorts
+}
+
+// Health returns nil as the macOS sampler degrades per-poll without persistent failure.
+func (c *darwinCollector) Health() error {
+	return nil
 }
 
 // Start begins sampling the macOS TCP connection table.
@@ -114,6 +143,10 @@ func (c *darwinCollector) Start(ctx context.Context, out chan<- Observation) err
 	c.once.Do(func() {
 		c.cancel = cancel
 	})
+
+	if c.dnsCache != nil {
+		c.dnsCache.Start(ctx, 5*time.Minute)
+	}
 
 	go c.sampleLoop(ctx, out)
 	return nil
@@ -147,6 +180,7 @@ func (c *darwinCollector) sample(ctx context.Context, out chan<- Observation) {
 
 	now := time.Now()
 	c.evictExpired(now)
+	endpoints, ports := c.currentWatch()
 
 	for _, conn := range conns {
 		// ------------------------------------------------------------------
@@ -154,23 +188,30 @@ func (c *darwinCollector) sample(ctx context.Context, out chan<- Observation) {
 		// ------------------------------------------------------------------
 		remoteHost := conn.Raddr.IP
 		if len(remoteHost) > 0 && len(remoteHost) <= maxConnHostLen &&
-			conn.Status == "ESTABLISHED" &&
-			matchHost(remoteHost, c.cfg.AIEndpoints) {
+			conn.Status == "ESTABLISHED" {
 
-			k := connKey{remoteHost: remoteHost, localPort: 0}
-			if c.notSeen(k, now) {
-				obs := Observation{
-					ConnectedHost: remoteHost,
-					IsLocal:       false,
-					// ProcessName and Username are best-effort. gopsutil surfaces
-					// the Pid field but resolving it to a name requires a
-					// per-process lookup — we skip general enumeration (Pitfall 5,
-					// T-06-12). Fields left empty is acceptable per contract.
+			matchedHost := ""
+			if matchHost(remoteHost, endpoints) {
+				matchedHost = remoteHost
+			} else if c.dnsCache != nil {
+				if host, ok := c.dnsCache.Lookup(remoteHost); ok {
+					matchedHost = host
 				}
-				select {
-				case out <- obs:
-				case <-ctx.Done():
-					return
+			}
+
+			if matchedHost != "" {
+				k := connKey{remoteHost: matchedHost, localPort: 0}
+				if c.notSeen(k, now) {
+					obs := Observation{
+						ConnectedHost: matchedHost,
+						IsLocal:       false,
+						ProcessName:   pidToProcessName(conn.Pid),
+					}
+					select {
+					case out <- obs:
+					case <-ctx.Done():
+						return
+					}
 				}
 			}
 		}
@@ -184,7 +225,7 @@ func (c *darwinCollector) sample(ctx context.Context, out chan<- Observation) {
 		isListenOrLoopback := status == "LISTEN" ||
 			(status == "ESTABLISHED" && isLoopback(conn.Raddr.IP))
 
-		if isListenOrLoopback && isLocalInferencePort(localPort, c.cfg.LocalInferencePorts) {
+		if isListenOrLoopback && isLocalInferencePort(localPort, ports) {
 			k := connKey{remoteHost: "", localPort: conn.Laddr.Port}
 			if c.notSeen(k, now) {
 				loopbackHost := conn.Raddr.IP
@@ -195,6 +236,7 @@ func (c *darwinCollector) sample(ctx context.Context, out chan<- Observation) {
 					ConnectedHost: loopbackHost,
 					LocalPort:     localPort,
 					IsLocal:       true,
+					ProcessName:   pidToProcessName(conn.Pid),
 				}
 				select {
 				case out <- obs:
@@ -242,6 +284,19 @@ func (c *darwinCollector) evictExpired(now time.Time) {
 			delete(c.seen, k)
 		}
 	}
+}
+
+// pidToProcessName resolves a process name from a PID on a best-effort basis.
+func pidToProcessName(pid int32) string {
+	if pid <= 0 {
+		return ""
+	}
+	p, err := process.NewProcess(pid)
+	if err != nil {
+		return ""
+	}
+	name, _ := p.Name()
+	return name
 }
 
 // Close stops the sampler goroutine. It is safe to call more than once.

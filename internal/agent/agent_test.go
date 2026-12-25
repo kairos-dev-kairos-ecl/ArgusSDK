@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -269,5 +271,184 @@ func TestStop_GracefulDrain(t *testing.T) {
 	received := fake.Received()
 	if len(received) == 0 {
 		t.Error("expected fake connector to receive buffered batch via Flush, got none")
+	}
+}
+
+// toggleConnector fails Send while fail.Load() is true, then succeeds.
+type toggleConnector struct {
+	name    string
+	fail    atomic.Bool
+	mu      sync.Mutex
+	batches []*connector.SignalBatch
+}
+
+func (t *toggleConnector) Name() string                  { return t.name }
+func (t *toggleConnector) Connect(_ context.Context) error { return nil }
+func (t *toggleConnector) Health(_ context.Context) error  { return nil }
+func (t *toggleConnector) Close() error                    { return nil }
+func (t *toggleConnector) Send(_ context.Context, batch *connector.SignalBatch) (*connector.DeliveryAck, error) {
+	if t.fail.Load() {
+		return nil, errors.New("simulated send failure")
+	}
+	t.mu.Lock()
+	cp := *batch
+	t.batches = append(t.batches, &cp)
+	t.mu.Unlock()
+	return &connector.DeliveryAck{BatchID: batch.BatchID, Status: "delivered"}, nil
+}
+func (t *toggleConnector) Received() []*connector.SignalBatch {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]*connector.SignalBatch, len(t.batches))
+	copy(out, t.batches)
+	return out
+}
+
+// TestOnFailure_BuffersAndDrainsOnReconnect verifies that a failing connector
+// triggers Dispatcher.OnFailure -> WAL buffer write -> successful redelivery
+// once the connector recovers.
+func TestOnFailure_BuffersAndDrainsOnReconnect(t *testing.T) {
+	cfg := minimalConfig(t)
+	cfg.Buffer.FlushInterval = 20 * time.Millisecond
+	cfg.Buffer.BackoffBase = 5 * time.Millisecond
+	cfg.Buffer.BackoffMax = 20 * time.Millisecond
+	cfg.Buffer.BackoffJitter = 0
+	logger := zap.NewNop()
+
+	a, err := New(cfg, logger)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	tc := &toggleConnector{name: "flaky"}
+	tc.fail.Store(true)
+
+	a.registry = connector.NewConnectorRegistry(logger)
+	if err := a.registry.Register(tc); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	a.nonOCSFTargets = []string{"flaky"}
+	a.instanceID = "test-instance"
+
+	dispCfg := connector.DefaultDispatchConfig()
+	dispCfg.OnFailure = func(batch *connector.SignalBatch, _ string, _ error) {
+		if a.buffer != nil && batch != nil {
+			_ = a.buffer.Write(batch)
+		}
+	}
+	disp, err := connector.NewDispatcher(dispCfg, a.registry, logger)
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+	a.dispatcher = disp
+
+	buf := buffer.New(cfg.Buffer)
+	a.buffer = buf
+	a.drain = func(ctx context.Context, b *connector.SignalBatch) error {
+		return a.deliver(ctx, b)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := buf.Start(ctx, a.drain); err != nil {
+		t.Fatalf("buffer.Start: %v", err)
+	}
+
+	a.ingestCh = make(chan signal.Batch, 4)
+	a.wg.Add(1)
+	go a.ingestLoop(cfg)
+
+	a.ingestCh <- signal.Batch{
+		AppID:   "app1",
+		Env:     "prod",
+		Signals: []signal.Signal{{SignalID: "sig-retry"}},
+	}
+
+	// Wait until the failed send has been persisted to the WAL buffer.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if buf.Stats()["buffered_batches"] >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if buf.Stats()["buffered_batches"] < 1 {
+		t.Fatal("expected failed batch to be written to WAL buffer")
+	}
+
+	// Recover the connector and wait for drainLoop to redeliver.
+	tc.fail.Store(false)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(tc.Received()) >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(tc.Received()) < 1 {
+		t.Fatal("expected recovered connector to receive redelivered batch from WAL")
+	}
+
+	close(a.ingestCh)
+	a.wg.Wait()
+	_ = buf.Close()
+	_ = disp.Close()
+}
+
+// TestExpandEnvRefs verifies ${VAR} expansion and that dotted references like
+// ${agent.group_id} and unset variables are preserved literally.
+func TestExpandEnvRefs(t *testing.T) {
+	t.Setenv("ARGUS_TEST_TOKEN", "s3cr3t-val")
+
+	if got := expandEnvRefs("Bearer ${ARGUS_TEST_TOKEN}"); got != "Bearer s3cr3t-val" {
+		t.Errorf("got %q, want %q", got, "Bearer s3cr3t-val")
+	}
+	if got := expandEnvRefs("${agent.group_id}"); got != "${agent.group_id}" {
+		t.Errorf("dotted ref modified: got %q, want ${agent.group_id}", got)
+	}
+	if got := expandEnvRefs("${ARGUS_UNSET_VAR_XYZ}"); got != "${ARGUS_UNSET_VAR_XYZ}" {
+		t.Errorf("unset var modified: got %q, want ${ARGUS_UNSET_VAR_XYZ}", got)
+	}
+}
+
+// TestStart_RemoteModeWiresCredentialToArgusXDR verifies that in mode: remote,
+// start() wires the resolved Auth.Credential to an argusxdr output without
+// mutating cfg.Outputs[0].Auth in-place.
+func TestStart_RemoteModeWiresCredentialToArgusXDR(t *testing.T) {
+	cfg := minimalConfig(t)
+	cfg.Agent.Mode = "remote"
+	cfg.Observability.Disabled = true
+	cfg.Outputs = []OutputConfig{
+		{
+			Name:     "argusxdr",
+			Type:     "argusxdr",
+			Endpoint: "127.0.0.1:50051",
+			Auth:     map[string]string{"extra": "${ARGUS_TEST_EXTRA}"},
+		},
+	}
+	t.Setenv("ARGUS_TEST_EXTRA", "expanded-extra")
+
+	a, err := New(cfg, zap.NewNop())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	a.resolveIdentityFn = func(_ context.Context) (string, error) {
+		a.cfg.Auth.Credential = "registered-cred-xyz"
+		return "inst-remote-1", nil
+	}
+
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = a.Stop() }()
+
+	if _, ok := a.registry.Get("argusxdr"); !ok {
+		t.Fatal("expected argusxdr connector to be registered")
+	}
+	// Verify original config map was not mutated in-place.
+	if cfg.Outputs[0].Auth["extra"] != "${ARGUS_TEST_EXTRA}" {
+		t.Errorf("cfg.Outputs[0].Auth was mutated in-place: got %q", cfg.Outputs[0].Auth["extra"])
+	}
+	if _, exists := cfg.Outputs[0].Auth["credential"]; exists {
+		t.Error("cfg.Outputs[0].Auth should not have credential mutated in-place")
 	}
 }

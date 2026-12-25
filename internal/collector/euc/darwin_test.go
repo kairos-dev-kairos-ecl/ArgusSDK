@@ -5,6 +5,7 @@ package euc
 import (
 	"context"
 	"net"
+	"os"
 	"testing"
 	"time"
 )
@@ -164,5 +165,61 @@ func TestDarwinSamplerNotSeenDedup(t *testing.T) {
 	future := now.Add(dedupeTTL + time.Second)
 	if !dc.notSeen(k, future) {
 		t.Error("expected notSeen=true after TTL expiry")
+	}
+}
+
+// TestDarwinUpdateWatchListAndHealth verifies hot-reload and Health().
+func TestDarwinUpdateWatchListAndHealth(t *testing.T) {
+	dc := newOSCollector(Config{AIEndpoints: []string{"api.openai.com"}}).(*darwinCollector)
+	if err := dc.Health(); err != nil {
+		t.Fatalf("Health() = %v; want nil", err)
+	}
+
+	dc.UpdateWatchList([]string{"api.anthropic.com"}, []int{1234})
+	eps, ports := dc.currentWatch()
+	if len(eps) != 1 || eps[0] != "api.anthropic.com" || len(ports) != 1 || ports[0] != 1234 {
+		t.Fatalf("unexpected watch list: %v %v", eps, ports)
+	}
+}
+
+func TestDarwinCollector_DNSCacheAndUpdateWatchList(t *testing.T) {
+	t.Parallel()
+
+	cache := newDNSCache(func(ctx context.Context, host string) ([]string, error) {
+		switch host {
+		case "api.openai.com":
+			return []string{"104.18.7.192"}, nil
+		case "api.anthropic.com":
+			return []string{"160.79.104.10"}, nil
+		default:
+			return nil, os.ErrNotExist
+		}
+	})
+
+	dc := &darwinCollector{
+		interval: defaultPollInterval,
+		dnsCache: cache,
+		seen:     make(map[connKey]seenEntry),
+	}
+
+	dc.UpdateWatchList([]string{"openai.com"}, []int{11434})
+	dc.dnsCache.Refresh(context.Background())
+
+	if host, ok := dc.dnsCache.Lookup("104.18.7.192"); !ok || host != "api.openai.com" {
+		t.Fatalf("Lookup(104.18.7.192) = (%q, %v); want (\"api.openai.com\", true)", host, ok)
+	}
+
+	dc.UpdateWatchList([]string{"anthropic.com"}, []int{11434})
+	dc.dnsCache.Refresh(context.Background())
+
+	if _, ok := dc.dnsCache.Lookup("104.18.7.192"); ok {
+		t.Fatal("expected old IP 104.18.7.192 to be evicted after UpdateWatchList")
+	}
+	if host, ok := dc.dnsCache.Lookup("160.79.104.10"); !ok || host != "api.anthropic.com" {
+		t.Fatalf("Lookup(160.79.104.10) = (%q, %v); want (\"api.anthropic.com\", true)", host, ok)
+	}
+
+	if got := pidToProcessName(0); got != "" {
+		t.Errorf("pidToProcessName(0) = %q; want empty", got)
 	}
 }

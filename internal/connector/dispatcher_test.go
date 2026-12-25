@@ -169,3 +169,100 @@ func (b *blockingConnector) Send(ctx context.Context, batch *SignalBatch) (*Deli
 	}
 	return &DeliveryAck{BatchID: batch.BatchID, Status: "delivered", Timestamp: time.Now()}, nil
 }
+
+// TestDispatcher_OnFailureAndDropped verifies that OnFailure is invoked when
+// Send fails (and when target is not found) and that dropped increments when
+// the dispatch queue is full.
+func TestDispatcher_OnFailureAndDropped(t *testing.T) {
+	logger := zap.NewNop()
+	reg := NewConnectorRegistry(logger)
+
+	blocker := &blockingConnector{name: "blocker", block: make(chan struct{})}
+	bad := &fakeConnector{name: "bad", succeed: false}
+	if err := reg.Register(blocker); err != nil {
+		t.Fatalf("Register blocker: %v", err)
+	}
+	if err := reg.Register(bad); err != nil {
+		t.Fatalf("Register bad: %v", err)
+	}
+
+	type failureRecord struct {
+		batchID string
+		target  string
+		err     error
+	}
+	failures := make(chan failureRecord, 4)
+
+	cfg := &DispatchConfig{
+		WorkerCount:     1,
+		QueueCapacity:   1,
+		SendTimeout:     5 * time.Second,
+		ShutdownTimeout: 5 * time.Second,
+		OnFailure: func(batch *SignalBatch, target string, err error) {
+			failures <- failureRecord{batchID: batch.BatchID, target: target, err: err}
+		},
+	}
+	d, err := NewDispatcher(cfg, reg, logger)
+	if err != nil {
+		t.Fatalf("NewDispatcher: %v", err)
+	}
+	defer func() {
+		close(blocker.block)
+		_ = d.Close()
+	}()
+
+	// Enqueue a failing job targeting both "bad" and an unregistered "missing" connector.
+	if err := d.Enqueue(&DispatchJob{
+		Batch:   &SignalBatch{BatchID: "fail-batch", Signals: []signal.Signal{{SignalID: "s1"}}},
+		Targets: []string{"bad", "missing"},
+	}); err != nil {
+		t.Fatalf("Enqueue fail-batch: %v", err)
+	}
+
+	// Wait for both OnFailure callbacks.
+	gotTargets := make(map[string]error)
+	for i := 0; i < 2; i++ {
+		select {
+		case rec := <-failures:
+			if rec.batchID != "fail-batch" {
+				t.Errorf("OnFailure batchID = %q, want fail-batch", rec.batchID)
+			}
+			gotTargets[rec.target] = rec.err
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for OnFailure callback %d", i+1)
+		}
+	}
+	if gotTargets["bad"] == nil {
+		t.Error("expected non-nil error for target 'bad'")
+	}
+	if gotTargets["missing"] == nil {
+		t.Error("expected non-nil error for target 'missing'")
+	}
+
+	// Now block the worker and fill the queue (capacity=1) to verify dropped increments.
+	if err := d.Enqueue(&DispatchJob{
+		Batch:   &SignalBatch{BatchID: "block-1"},
+		Targets: []string{"blocker"},
+	}); err != nil {
+		t.Fatalf("Enqueue block-1: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if err := d.Enqueue(&DispatchJob{
+		Batch:   &SignalBatch{BatchID: "block-2"},
+		Targets: []string{"blocker"},
+	}); err != nil {
+		t.Fatalf("Enqueue block-2: %v", err)
+	}
+
+	if err := d.Enqueue(&DispatchJob{
+		Batch:   &SignalBatch{BatchID: "dropped-1"},
+		Targets: []string{"blocker"},
+	}); err == nil {
+		t.Fatal("expected error when queue is full")
+	}
+
+	stats := d.Stats()
+	if stats["dropped"] != 1 {
+		t.Errorf("Stats()[dropped] = %d, want 1", stats["dropped"])
+	}
+}

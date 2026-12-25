@@ -62,6 +62,12 @@ type Config struct {
 type bulkResponse struct {
 	Took   int  `json:"took"`
 	Errors bool `json:"errors"`
+	Items  []map[string]struct {
+		Error *struct {
+			Type   string `json:"type"`
+			Reason string `json:"reason"`
+		} `json:"error"`
+	} `json:"items"`
 }
 
 // clusterInfoResponse is the JSON structure returned by GET /.
@@ -158,6 +164,7 @@ func (c *Connector) Connect(ctx context.Context) error {
 			return fmt.Errorf("elastic: building TLS config: %w", err)
 		}
 		c.client = &http.Client{
+			Timeout: 30 * time.Second,
 			Transport: &http.Transport{
 				TLSClientConfig: tlsCfg,
 			},
@@ -332,6 +339,13 @@ func (c *Connector) sendChunk(ctx context.Context, signals []signal.Signal) erro
 	}
 
 	if bulkResp.Errors {
+		for _, item := range bulkResp.Items {
+			for _, res := range item {
+				if res.Error != nil {
+					return fmt.Errorf("/_bulk response contains errors: %s: %s", res.Error.Type, res.Error.Reason)
+				}
+			}
+		}
 		return fmt.Errorf("/_bulk response contains errors")
 	}
 
@@ -410,6 +424,35 @@ func ocsfToECS(ev *ocsf.Event) map[string]interface{} {
 		"agent.name":     ev.Metadata.Product.VendorName,
 		"event.module":   ev.Metadata.Product.Name,
 		"event.uid":      ev.Metadata.UID,
+		"ocsf":           ev,
+	}
+
+	if ev.Query != nil && ev.Query.Hostname != "" {
+		doc["dns.question.name"] = ev.Query.Hostname
+	}
+	if ev.DstEndpoint != nil {
+		if ev.DstEndpoint.Hostname != "" {
+			doc["destination.domain"] = ev.DstEndpoint.Hostname
+		}
+		if ev.DstEndpoint.IP != "" {
+			doc["destination.ip"] = ev.DstEndpoint.IP
+		}
+		if ev.DstEndpoint.Port != 0 {
+			doc["destination.port"] = ev.DstEndpoint.Port
+		}
+	}
+	if ev.Actor != nil && ev.Actor.Process != nil && ev.Actor.Process.Name != "" {
+		doc["process.name"] = ev.Actor.Process.Name
+	} else if ev.Process != nil && ev.Process.Name != "" {
+		doc["process.name"] = ev.Process.Name
+	}
+	if ev.Actor != nil && ev.Actor.User != nil && ev.Actor.User.Name != "" {
+		doc["user.name"] = ev.Actor.User.Name
+	}
+	if ev.Unmapped != nil {
+		if traceID, ok := ev.Unmapped["trace_id"].(string); ok && traceID != "" {
+			doc["trace.id"] = traceID
+		}
 	}
 
 	return doc

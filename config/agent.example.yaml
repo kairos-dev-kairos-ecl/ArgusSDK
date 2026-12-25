@@ -61,6 +61,10 @@ ingest:
     # Leave empty to disable. Ignored on Windows.
     unix: "/var/run/argus-agent.sock"
 
+    # otlp is the HTTP/JSON OTLP receiver address for OpenTelemetry GenAI and
+    # MCP spans (POST /v1/traces). Leave empty to disable.
+    otlp: "127.0.0.1:4318"
+
   # euc is the Shadow AI watch list for the OS-level collector.
   # Both lists are hot-reloadable: send SIGHUP after editing to apply without
   # a restart (no other settings are reloaded).
@@ -126,15 +130,13 @@ outputs:
   # --- Mode 2: Kafka (OCSF translation applied before delivery) ---
   # - name: "kafka-siem"
   #   type: "kafka"
+  #   endpoint: "kafka-01.company.com:9092,kafka-02.company.com:9092"
   #   ocsf: true
-  #   brokers:
-  #     - "kafka-01.company.com:9092"
-  #     - "kafka-02.company.com:9092"
   #   topic: "argus-signals-ocsf"
-  #   sasl:
-  #     mechanism: "SCRAM-SHA-256"
-  #     username: "argus-agent"
-  #     password: "${ARGUS_SDK_KAFKA_PASSWORD}"
+  #   auth:
+  #     sasl_mechanism: "SCRAM-SHA-256"
+  #     sasl_username: "argus-agent"
+  #     sasl_password: "${ARGUS_SDK_KAFKA_PASSWORD}"
 
   # --- Syslog (CEF/ArcSight, no OCSF) ---
   # - name: "syslog-siem"

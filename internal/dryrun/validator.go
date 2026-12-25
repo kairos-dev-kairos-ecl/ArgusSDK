@@ -64,6 +64,11 @@ func evalSchemaNode(v interface{}, node *schemaNode, path string) []string {
 			errs = append(errs, fmt.Sprintf("%s: minLength %d, got %d", path, *node.MinLength, len(s)))
 		}
 
+	case "array":
+		if _, ok := v.([]interface{}); !ok {
+			return append(errs, fmt.Sprintf("%s: expected array, got %T", path, v))
+		}
+
 	case "object":
 		m, ok := v.(map[string]interface{})
 		if !ok {
@@ -169,9 +174,19 @@ func validateOCSFStructural(ev *ocsf.Event, idx int, sid string) []ValidationErr
 
 	// Class-specific required fields
 	switch ev.ClassUID {
+	case ocsf.ClassNetworkActivity:
+		if ev.DstEndpoint == nil {
+			errs = append(errs, ValidationError{idx, sid, "ocsf_structural", "dst_endpoint", "required for ClassNetworkActivity (4001)"})
+		}
+	case ocsf.ClassDNSActivity:
+		if ev.Query == nil {
+			errs = append(errs, ValidationError{idx, sid, "ocsf_structural", "query", "required for ClassDNSActivity (4003)"})
+		}
 	case ocsf.ClassHTTPActivity:
 		if ev.HttpRequest == nil {
 			errs = append(errs, ValidationError{idx, sid, "ocsf_structural", "http_request", "required for ClassHTTPActivity (4002)"})
+		} else if ev.HttpRequest.HttpMethod == "" {
+			errs = append(errs, ValidationError{idx, sid, "ocsf_structural", "http_request.http_method", "required for ClassHTTPActivity (4002)"})
 		}
 		if ev.HttpResponse == nil {
 			errs = append(errs, ValidationError{idx, sid, "ocsf_structural", "http_response", "required for ClassHTTPActivity (4002)"})
@@ -194,9 +209,26 @@ func validateOCSFStructural(ev *ocsf.Event, idx int, sid string) []ValidationErr
 		if ev.Api == nil {
 			errs = append(errs, ValidationError{idx, sid, "ocsf_structural", "api", "required for ClassAPIActivity (6003)"})
 		}
-	case ocsf.ClassMemoryActivity, ocsf.ClassModuleActivity:
+	case ocsf.ClassMemoryActivity:
 		if ev.Device == nil {
 			errs = append(errs, ValidationError{idx, sid, "ocsf_structural", "device",
+				fmt.Sprintf("required for system-category class %d", ev.ClassUID)})
+		}
+		if ev.Process == nil {
+			errs = append(errs, ValidationError{idx, sid, "ocsf_structural", "process",
+				fmt.Sprintf("required for system-category class %d", ev.ClassUID)})
+		}
+	case ocsf.ClassModuleActivity:
+		if ev.Device == nil {
+			errs = append(errs, ValidationError{idx, sid, "ocsf_structural", "device",
+				fmt.Sprintf("required for system-category class %d", ev.ClassUID)})
+		}
+		if ev.Process == nil {
+			errs = append(errs, ValidationError{idx, sid, "ocsf_structural", "process",
+				fmt.Sprintf("required for system-category class %d", ev.ClassUID)})
+		}
+		if ev.Module == nil {
+			errs = append(errs, ValidationError{idx, sid, "ocsf_structural", "module",
 				fmt.Sprintf("required for system-category class %d", ev.ClassUID)})
 		}
 	}

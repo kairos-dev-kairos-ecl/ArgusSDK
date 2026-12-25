@@ -23,7 +23,22 @@ fi
 # Full remote/XDR reference for operators.
 install -m 0644 config/agent.example.yaml "$CONFDIR/agent.example.yaml"
 
+# Ensure dedicated unprivileged service user exists (matching launchd plist UserName).
+if ! id -u _argus-agent >/dev/null 2>&1; then
+    NEXT_UID=450
+    while dscl . -list /Users UniqueID | awk '{print $2}' | grep -qx "$NEXT_UID"; do
+        NEXT_UID=$((NEXT_UID + 1))
+    done
+    dscl . -create /Users/_argus-agent
+    dscl . -create /Users/_argus-agent UserShell /usr/bin/false
+    dscl . -create /Users/_argus-agent RealName "Argus SDK Agent"
+    dscl . -create /Users/_argus-agent UniqueID "$NEXT_UID"
+    dscl . -create /Users/_argus-agent PrimaryGroupID 20
+    dscl . -create /Users/_argus-agent NFSHomeDirectory /var/lib/argus-agent
+fi
+
 mkdir -p /var/lib/argus-agent /var/log/argus-agent
+chown -R _argus-agent:staff /var/lib/argus-agent /var/log/argus-agent
 
 install -m 0644 packaging/launchd/org.kairos-foundation.argus-agent.plist "$PLIST"
 

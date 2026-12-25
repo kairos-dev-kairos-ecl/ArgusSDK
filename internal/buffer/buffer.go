@@ -231,6 +231,7 @@ func (b *Buffer) enforceTotal() {
 		}
 
 		// Evict the oldest non-active segment.
+		evicted := false
 		for _, r := range refs {
 			if r.path == b.segPath {
 				continue // skip active segment
@@ -239,8 +240,12 @@ func (b *Buffer) enforceTotal() {
 			live, _ := countLiveRecords(r.path)
 			if err := os.Remove(r.path); err == nil {
 				b.countDropped.Add(int64(live))
+				evicted = true
+				break // remove one at a time and re-evaluate
 			}
-			break // remove one at a time and re-evaluate
+		}
+		if !evicted {
+			return
 		}
 	}
 }

@@ -2,9 +2,12 @@ package agent
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/viper"
 	"go.uber.org/zap"
+
+	"github.com/kairos-dev-kairos-ecl/ArgusSDK/internal/collector/euc"
 )
 
 // reloadConfig re-reads the configuration and applies hot-reloadable settings:
@@ -22,6 +25,7 @@ func (a *Agent) reloadConfig() error {
 	viperReload := viper.New()
 	viperReload.SetConfigFile(a.configPath)
 	viperReload.SetEnvPrefix("ARGUS_SDK")
+	viperReload.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	viperReload.AutomaticEnv()
 
 	if err := viperReload.ReadInConfig(); err != nil {
@@ -30,8 +34,11 @@ func (a *Agent) reloadConfig() error {
 
 	// Update EUC watch list if eucCollector is available.
 	if a.eucCollector != nil {
-		aiEndpoints := viperReload.GetStringSlice("ingest.euc.ai_endpoints")
+		aiEndpoints := euc.MergeAIEndpoints(viperReload.GetStringSlice("ingest.euc.ai_endpoints"))
 		localInferencePorts := viperReload.GetIntSlice("ingest.euc.local_inference_ports")
+		if len(localInferencePorts) == 0 {
+			localInferencePorts = euc.DefaultLocalInferencePorts()
+		}
 		a.eucCollector.UpdateWatchList(aiEndpoints, localInferencePorts)
 		a.logger.Info("config reload: updated EUC watch list",
 			zap.Strings("ai_endpoints", aiEndpoints),

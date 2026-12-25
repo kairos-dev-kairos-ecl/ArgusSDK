@@ -14,10 +14,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"time"
+
+	"go.uber.org/zap"
 
 	"github.com/kairos-dev-kairos-ecl/ArgusSDK/internal/connector"
 	"github.com/kairos-dev-kairos-ecl/ArgusSDK/internal/ocsf"
@@ -121,7 +122,7 @@ func (c *Connector) Connect(ctx context.Context) error {
 
 	// Warn (but do not reject) if caller set InsecureSkipVerify — it is ignored.
 	if c.cfg.TLS.InsecureSkipVerify {
-		log.Printf("splunk_hec: WARNING: TLS.InsecureSkipVerify is set but ignored — connector always enforces TLS 1.3 certificate verification (endpoint: %s)", c.cfg.Endpoint)
+		zap.L().Warn("TLS.InsecureSkipVerify is set but ignored — connector always enforces TLS 1.3 certificate verification", zap.String("endpoint", c.cfg.Endpoint))
 	}
 
 	// Build HTTP client with TLS 1.3 minimum if one was not injected by tests.
@@ -133,6 +134,7 @@ func (c *Connector) Connect(ctx context.Context) error {
 			return fmt.Errorf("splunk_hec: building TLS config: %w", err)
 		}
 		c.client = &http.Client{
+			Timeout: 30 * time.Second,
 			Transport: &http.Transport{
 				TLSClientConfig: tlsCfg,
 			},
@@ -191,7 +193,7 @@ func (c *Connector) Send(ctx context.Context, batch *connector.SignalBatch) (*co
 		}
 		chunk := signals[start:end]
 
-		if err := c.sendChunk(ctx, batch.BatchID, chunk, i+1, total); err != nil {
+		if err := c.sendChunk(ctx, batch.BatchID, chunk, batch.UseOCSF, i+1, total); err != nil {
 			detail := fmt.Sprintf("chunk %d/%d: %v", i+1, total, err)
 			return &connector.DeliveryAck{
 				BatchID:   batch.BatchID,
@@ -214,18 +216,28 @@ func (c *Connector) Send(ctx context.Context, batch *connector.SignalBatch) (*co
 // Every failure path returns a descriptive non-nil error (F6 contract).
 // Signals that fail OCSF mapping are skipped; if all signals are unmappable
 // the chunk is empty and no POST is issued (returns nil — not a failure).
-func (c *Connector) sendChunk(ctx context.Context, batchID string, signals []signal.Signal, chunkNum, total int) error {
+func (c *Connector) sendChunk(ctx context.Context, batchID string, signals []signal.Signal, useOCSF bool, chunkNum, total int) error {
 	var buf bytes.Buffer
 	for _, s := range signals {
-		ev, err := c.mapper.Map(s)
-		if err != nil {
-			// Skip unmappable signals; do not fail the whole chunk.
-			continue
-		}
+		var eventJSON []byte
+		if useOCSF {
+			ev, err := c.mapper.Map(s)
+			if err != nil {
+				// Skip unmappable signals; do not fail the whole chunk.
+				continue
+			}
 
-		eventJSON, err := json.Marshal(ev)
-		if err != nil {
-			continue
+			var merr error
+			eventJSON, merr = json.Marshal(ev)
+			if merr != nil {
+				continue
+			}
+		} else {
+			var merr error
+			eventJSON, merr = json.Marshal(s)
+			if merr != nil {
+				continue
+			}
 		}
 
 		// HEC record: {"event":<ocsf_json>,"time":<unix_float>,"index":"...","sourcetype":"..."}
