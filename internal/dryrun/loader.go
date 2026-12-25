@@ -16,7 +16,7 @@ type inputSignal struct {
 	TraceID        string  `json:"trace_id,omitempty"`
 	SpanID         string  `json:"span_id,omitempty"`
 	ParentSpanID   string  `json:"parent_span_id,omitempty"`
-	Layer          int32   `json:"layer"`    // numeric: 1=L1Hardware … 11=LDecision
+	Layer          int32   `json:"layer"` // numeric: 1=L1Hardware … 11=LDecision
 	Category       string  `json:"category,omitempty"`
 	Severity       int32   `json:"severity"` // numeric: 1=Info … 5=Critical
 	AppID          string  `json:"app_id,omitempty"`

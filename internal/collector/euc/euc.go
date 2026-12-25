@@ -95,8 +95,8 @@ type HealthReporter interface {
 // Collector wraps an OSCollector and translates Observations to signal.Batch
 // values emitted on the shared ingest channel.
 type Collector struct {
-	cfg  Config
-	impl OSCollector
+	cfg   Config
+	impl  OSCollector
 	watch atomic.Value // holds *watchList; init with Config.AIEndpoints + LocalInferencePorts
 }
 

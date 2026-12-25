@@ -21,10 +21,10 @@ type fakeConnector struct {
 
 func newFakeConnector(name string) *fakeConnector { return &fakeConnector{name: name} }
 
-func (f *fakeConnector) Name() string                       { return f.name }
-func (f *fakeConnector) Connect(context.Context) error      { return nil }
-func (f *fakeConnector) Health(context.Context) error       { return nil }
-func (f *fakeConnector) Close() error                       { return nil }
+func (f *fakeConnector) Name() string                  { return f.name }
+func (f *fakeConnector) Connect(context.Context) error { return nil }
+func (f *fakeConnector) Health(context.Context) error  { return nil }
+func (f *fakeConnector) Close() error                  { return nil }
 
 func (f *fakeConnector) Send(_ context.Context, batch *connector.SignalBatch) (*connector.DeliveryAck, error) {
 	f.mu.Lock()

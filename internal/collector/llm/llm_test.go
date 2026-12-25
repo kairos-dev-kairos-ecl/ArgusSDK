@@ -23,8 +23,8 @@ func startCollectorOnBufconn(t *testing.T) (*grpc.ClientConn, chan signal.Batch,
 
 	lis := bufconn.Listen(bufSize)
 	cfg := Config{
-		GRPCAddr:            "127.0.0.1:0", // not used — we replace the listener
-		MaxRecvMsgSize:      4 << 20,
+		GRPCAddr:             "127.0.0.1:0", // not used — we replace the listener
+		MaxRecvMsgSize:       4 << 20,
 		MaxConcurrentStreams: 256,
 	}
 	c := New(cfg)
@@ -140,8 +140,8 @@ func TestIngestBatch_Validation(t *testing.T) {
 		AppId:   "myapp",
 		Env:     "test",
 		Signals: []*sdkv1.SDKSignal{
-			{SignalId: "", Layer: int32(signal.L9APIGateway)},           // invalid: empty signal_id
-			{SignalId: "ok", Layer: int32(signal.LayerUnspecified)},     // invalid: layer unspecified
+			{SignalId: "", Layer: int32(signal.L9APIGateway)},            // invalid: empty signal_id
+			{SignalId: "ok", Layer: int32(signal.LayerUnspecified)},      // invalid: layer unspecified
 			{SignalId: "sig-valid", Layer: int32(signal.L10Application)}, // valid
 		},
 	}

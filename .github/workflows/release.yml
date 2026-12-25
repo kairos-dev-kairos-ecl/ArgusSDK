@@ -134,7 +134,7 @@ jobs:
             install -m 0755 "${stage}/argus-agent" "${root}/usr/local/bin/argus-agent"
             install -m 0644 config/agent.default.yaml "${root}/etc/argus-agent/agent.example.default.yaml"
             install -m 0644 config/agent.example.yaml "${root}/etc/argus-agent/agent.example.yaml"
-            install -m 0644 packaging/launchd/org.kairos-foundation.argus-agent.plist "${root}/Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist"
+            install -m 0644 packaging/macos/org.kairos-foundation.argus-agent.plist "${root}/Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist"
 
             cat > "${scripts}/postinstall" <<'EOF'
           #!/bin/sh

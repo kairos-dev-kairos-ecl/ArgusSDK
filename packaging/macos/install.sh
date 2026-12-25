@@ -40,7 +40,7 @@ fi
 mkdir -p /var/lib/argus-agent /var/log/argus-agent
 chown -R _argus-agent:staff /var/lib/argus-agent /var/log/argus-agent
 
-install -m 0644 packaging/launchd/org.kairos-foundation.argus-agent.plist "$PLIST"
+install -m 0644 packaging/macos/org.kairos-foundation.argus-agent.plist "$PLIST"
 
 echo "Installed. Edit $CONFDIR/agent.yaml, then start with:"
 echo "  sudo launchctl load -w $PLIST"

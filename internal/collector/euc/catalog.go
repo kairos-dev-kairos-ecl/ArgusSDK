@@ -24,14 +24,14 @@ var defaultAIEndpoints = []string{
 	"poe.com", "huggingface.co",
 
 	// AI coding assistants / IDE integrations
-	"githubcopilot.com",                            // GitHub Copilot (api.*, copilot-proxy.*)
-	"copilot-proxy.githubusercontent.com",          // Copilot proxy
-	"cursor.sh", "cursor.com",                      // Cursor
-	"codeium.com", "windsurf.com",                  // Codeium / Windsurf
-	"sourcegraph.com",                              // Cody
-	"tabnine.com",                                  // Tabnine
-	"supermaven.com",                               // Supermaven
-	"codewhisperer.us-east-1.amazonaws.com",        // Amazon Q / CodeWhisperer
+	"githubcopilot.com",                   // GitHub Copilot (api.*, copilot-proxy.*)
+	"copilot-proxy.githubusercontent.com", // Copilot proxy
+	"cursor.sh", "cursor.com",             // Cursor
+	"codeium.com", "windsurf.com", // Codeium / Windsurf
+	"sourcegraph.com",                       // Cody
+	"tabnine.com",                           // Tabnine
+	"supermaven.com",                        // Supermaven
+	"codewhisperer.us-east-1.amazonaws.com", // Amazon Q / CodeWhisperer
 }
 
 // defaultLocalInferencePorts lists local AI-runtime ports detected without any

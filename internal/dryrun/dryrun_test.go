@@ -33,11 +33,11 @@ func writeSignalsFile(t *testing.T, signals []map[string]interface{}) string {
 
 func validSignalMap(id string, layer int) map[string]interface{} {
 	return map[string]interface{}{
-		"signal_id":  id,
-		"layer":      layer,
-		"severity":   3,
-		"timestamp":  time.Now().UTC().Format(time.RFC3339),
-		"app_id":     "test-app",
+		"signal_id":   id,
+		"layer":       layer,
+		"severity":    3,
+		"timestamp":   time.Now().UTC().Format(time.RFC3339),
+		"app_id":      "test-app",
 		"app_version": "0.0.1",
 	}
 }

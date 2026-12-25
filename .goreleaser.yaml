@@ -53,7 +53,7 @@ archives:
       - config/agent.example.yaml
       - packaging/macos/install.sh
       - packaging/macos/uninstall.sh
-      - packaging/launchd/org.kairos-foundation.argus-agent.plist
+      - packaging/macos/org.kairos-foundation.argus-agent.plist
 
 nfpms:
   - id: linux-packages
@@ -70,7 +70,7 @@ nfpms:
       - deb
       - rpm
     contents:
-      - src: packaging/systemd/argus-agent.service
+      - src: packaging/linux/systemd/argus-agent.service
         dst: /lib/systemd/system/argus-agent.service
         file_info:
           mode: 0644
@@ -85,9 +85,9 @@ nfpms:
         file_info:
           mode: 0644
     scripts:
-      preinstall: packaging/nfpm/preinstall.sh
-      postinstall: packaging/nfpm/postinstall.sh
-      preremove: packaging/nfpm/preremove.sh
+      preinstall: packaging/linux/nfpm/preinstall.sh
+      postinstall: packaging/linux/nfpm/postinstall.sh
+      preremove: packaging/linux/nfpm/preremove.sh
 
 checksum:
   name_template: "checksums.txt"

@@ -332,8 +332,8 @@ func TestMapBatch_ErrorHandling(t *testing.T) {
 	m := newTestMapper()
 
 	signals := []signal.Signal{
-		newMinimalSignal(signal.L1Hardware),  // valid
-		{Layer: 99, SignalID: "bad-sig"},     // unknown layer
+		newMinimalSignal(signal.L1Hardware),   // valid
+		{Layer: 99, SignalID: "bad-sig"},      // unknown layer
 		newMinimalSignal(signal.L9APIGateway), // valid
 	}
 

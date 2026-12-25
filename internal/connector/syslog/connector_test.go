@@ -59,14 +59,14 @@ func generateSelfSignedCert(t *testing.T) (certPEM, keyPEM []byte) {
 	}
 
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "test-syslog"},
-		NotBefore:    time.Now().Add(-time.Minute),
-		NotAfter:     time.Now().Add(time.Hour),
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IsCA:         true,
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test-syslog"},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IsCA:                  true,
 		BasicConstraintsValid: true,
 	}
 
@@ -168,8 +168,8 @@ func TestBuildCEF_Format(t *testing.T) {
 func TestBuildCEF_SeverityMapping(t *testing.T) {
 	// Severity map: Info→1, Low→3, Medium→5, High→7, Critical→9
 	cases := []struct {
-		sev      signal.Severity
-		wantSev  string
+		sev     signal.Severity
+		wantSev string
 	}{
 		{signal.SeverityInfo, "|1|"},
 		{signal.SeverityLow, "|3|"},

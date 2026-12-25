@@ -17,17 +17,17 @@ const CategoryChatCompletion = "llm.chat_completion"
 // Prompt and completion are truncated to previews — a signal records provenance
 // and shape, not full payloads (privacy-preserving, matches the EUC contract).
 type extractedContext struct {
-	Backend          string `json:"backend"`
-	Model            string `json:"model"`
-	Endpoint         string `json:"endpoint"`
-	PromptPreview    string `json:"prompt_preview"`
-	PromptChars      int    `json:"prompt_chars"`
+	Backend           string `json:"backend"`
+	Model             string `json:"model"`
+	Endpoint          string `json:"endpoint"`
+	PromptPreview     string `json:"prompt_preview"`
+	PromptChars       int    `json:"prompt_chars"`
 	CompletionPreview string `json:"completion_preview"`
-	CompletionChars  int    `json:"completion_chars"`
-	PromptTokens     int    `json:"prompt_tokens"`
-	CompletionTokens int    `json:"completion_tokens"`
-	TotalTokens      int    `json:"total_tokens"`
-	FinishReason     string `json:"finish_reason"`
+	CompletionChars   int    `json:"completion_chars"`
+	PromptTokens      int    `json:"prompt_tokens"`
+	CompletionTokens  int    `json:"completion_tokens"`
+	TotalTokens       int    `json:"total_tokens"`
+	FinishReason      string `json:"finish_reason"`
 }
 
 const previewLimit = 200

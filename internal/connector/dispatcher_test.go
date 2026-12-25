@@ -18,8 +18,8 @@ type fakeConnector struct {
 	succeed bool // true => Send returns delivered ack; false => failed ack + error
 }
 
-func (f *fakeConnector) Name() string  { return f.name }
-func (f *fakeConnector) Close() error  { return nil }
+func (f *fakeConnector) Name() string                    { return f.name }
+func (f *fakeConnector) Close() error                    { return nil }
 func (f *fakeConnector) Connect(_ context.Context) error { return nil }
 func (f *fakeConnector) Health(_ context.Context) error  { return nil }
 
@@ -61,8 +61,8 @@ func TestDispatcher_CountersWired(t *testing.T) {
 	defer func() { _ = d.Close() }()
 
 	batch := &SignalBatch{
-		BatchID:  "test-batch-001",
-		Signals:  []signal.Signal{{SignalID: "s1"}},
+		BatchID:    "test-batch-001",
+		Signals:    []signal.Signal{{SignalID: "s1"}},
 		ReceivedAt: time.Now(),
 	}
 	job := &DispatchJob{
@@ -157,8 +157,8 @@ type blockingConnector struct {
 	block chan struct{}
 }
 
-func (b *blockingConnector) Name() string  { return b.name }
-func (b *blockingConnector) Close() error  { return nil }
+func (b *blockingConnector) Name() string                    { return b.name }
+func (b *blockingConnector) Close() error                    { return nil }
 func (b *blockingConnector) Connect(_ context.Context) error { return nil }
 func (b *blockingConnector) Health(_ context.Context) error  { return nil }
 

@@ -46,7 +46,7 @@ func TestNewBatchID(t *testing.T) {
 			// hex or uppercase Crockford base32 (0-9, A-Z minus I, L, O, U)
 			if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) {
 				// Also allow lowercase hex
-				if !((c >= 'a' && c <= 'f')) {
+				if !(c >= 'a' && c <= 'f') {
 					t.Fatalf("NewBatchID() returned non-URL-safe character %q in %q", c, id)
 				}
 			}

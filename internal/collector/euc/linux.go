@@ -3,13 +3,13 @@
 // Package euc — Linux EUC OSCollector implementation.
 //
 // Implements the OSCollector interface using:
-//   1. eBPF kprobes on tcp_v4_connect and tcp_v6_connect to surface outbound
-//      TCP connection events in real time. Requires CAP_BPF + CAP_PERFMON.
-//      Degrades gracefully (log + return nil from Start) when caps are absent.
-//   2. gopsutil/v4 connection-table polling to detect local inference runtime
-//      ports (Ollama 11434, LM Studio 1234, etc.) without any privilege.
-//      This path continues to produce euc.local_inference observations even
-//      when the eBPF path degrades.
+//  1. eBPF kprobes on tcp_v4_connect and tcp_v6_connect to surface outbound
+//     TCP connection events in real time. Requires CAP_BPF + CAP_PERFMON.
+//     Degrades gracefully (log + return nil from Start) when caps are absent.
+//  2. gopsutil/v4 connection-table polling to detect local inference runtime
+//     ports (Ollama 11434, LM Studio 1234, etc.) without any privilege.
+//     This path continues to produce euc.local_inference observations even
+//     when the eBPF path degrades.
 //
 // Low-privilege contract: no process enumeration, no file monitoring, no full
 // packet/flow capture, no AI API payload inspection. Capture connection

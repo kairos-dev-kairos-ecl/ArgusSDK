@@ -282,7 +282,7 @@ type toggleConnector struct {
 	batches []*connector.SignalBatch
 }
 
-func (t *toggleConnector) Name() string                  { return t.name }
+func (t *toggleConnector) Name() string                    { return t.name }
 func (t *toggleConnector) Connect(_ context.Context) error { return nil }
 func (t *toggleConnector) Health(_ context.Context) error  { return nil }
 func (t *toggleConnector) Close() error                    { return nil }

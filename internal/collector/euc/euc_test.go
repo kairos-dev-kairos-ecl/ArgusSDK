@@ -246,7 +246,7 @@ type hotReloadHealthFake struct {
 }
 
 func (f *hotReloadHealthFake) Start(_ context.Context, _ chan<- Observation) error { return nil }
-func (f *hotReloadHealthFake) Close() error                                       { return nil }
+func (f *hotReloadHealthFake) Close() error                                        { return nil }
 func (f *hotReloadHealthFake) UpdateWatchList(endpoints []string, ports []int) {
 	f.endpoints = append([]string{}, endpoints...)
 	f.ports = append([]int{}, ports...)

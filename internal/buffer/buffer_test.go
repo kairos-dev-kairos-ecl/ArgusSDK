@@ -462,7 +462,7 @@ func TestBuffer_SingleActiveSegmentExceedsTotalMaxBytes(t *testing.T) {
 	dir := t.TempDir()
 	b := buffer.New(newTestConfig(dir))
 	b.SetSegMaxBytesForTest(1024 * 1024) // keep single active segment
-	b.SetTotalMaxBytesForTest(1)          // smaller than a single record
+	b.SetTotalMaxBytesForTest(1)         // smaller than a single record
 	defer b.Close()
 
 	done := make(chan error, 1)

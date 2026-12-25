@@ -86,11 +86,11 @@ type Event struct {
 	// Classification — all required per classification.json
 	ClassUID     ClassUID `json:"class_uid"`
 	ClassName    string   `json:"class_name,omitempty"`
-	CategoryUID  int      `json:"category_uid"`  // required — derived from class
+	CategoryUID  int      `json:"category_uid"` // required — derived from class
 	CategoryName string   `json:"category_name,omitempty"`
-	ActivityID   int      `json:"activity_id"`   // required — 0=Unknown, 99=Other
+	ActivityID   int      `json:"activity_id"` // required — 0=Unknown, 99=Other
 	ActivityName string   `json:"activity_name,omitempty"`
-	TypeUID      int      `json:"type_uid"`      // required — class_uid*100 + activity_id
+	TypeUID      int      `json:"type_uid"` // required — class_uid*100 + activity_id
 	TypeName     string   `json:"type_name,omitempty"`
 
 	// Occurrence — required per occurrence.json
@@ -251,8 +251,8 @@ type Device struct {
 // FindingInfo is required for class 2004 Detection Finding.
 // uid and title are both required.
 type FindingInfo struct {
-	UID           string    `json:"uid"`             // required — use signal_id
-	Title         string    `json:"title"`           // required — human-readable summary
+	UID           string    `json:"uid"`   // required — use signal_id
+	Title         string    `json:"title"` // required — human-readable summary
 	Desc          string    `json:"desc,omitempty"`
 	Analytic      *Analytic `json:"analytic,omitempty"` // strongly recommended for Splunk/Sentinel
 	FirstSeenTime *int64    `json:"first_seen_time,omitempty"`
@@ -276,7 +276,7 @@ type Analytic struct {
 // ApiObject is required for class 6003 API Activity.
 // operation is required.
 type ApiObject struct {
-	Operation string       `json:"operation"`         // required — tool name, method name
+	Operation string       `json:"operation"` // required — tool name, method name
 	Request   *ApiRequest  `json:"request,omitempty"`
 	Response  *ApiResponse `json:"response,omitempty"`
 	Service   *ApiService  `json:"service,omitempty"`
@@ -312,7 +312,7 @@ type HttpRequest struct {
 // HttpResponse is required for class 4002 HTTP Activity.
 // code is required.
 type HttpResponse struct {
-	Code    int    `json:"code"`             // required
+	Code    int    `json:"code"` // required
 	Message string `json:"message,omitempty"`
 }
 
@@ -320,7 +320,7 @@ type HttpResponse struct {
 // Stateless; a single Mapper instance is safe for concurrent use.
 type Mapper struct {
 	productVersion string
-	agentHostname  string        // used to populate device.hostname for system-class events
+	agentHostname  string           // used to populate device.hostname for system-class events
 	clock          func() time.Time // injectable for deterministic tests; defaults to UTC wall time
 }
 

@@ -16,18 +16,18 @@ import (
 type Layer int32
 
 const (
-	LayerUnspecified  Layer = 0
-	L1Hardware        Layer = 1
-	L2ModelWeights    Layer = 2
-	L3Tokenizer       Layer = 3
-	L4Transformer     Layer = 4
-	L5OutputDecoding  Layer = 5
-	L6Safety          Layer = 6
-	L7RAGRetrieval    Layer = 7
-	L8Agents          Layer = 8
-	L9APIGateway      Layer = 9
-	L10Application    Layer = 10
-	LDecision         Layer = 11
+	LayerUnspecified Layer = 0
+	L1Hardware       Layer = 1
+	L2ModelWeights   Layer = 2
+	L3Tokenizer      Layer = 3
+	L4Transformer    Layer = 4
+	L5OutputDecoding Layer = 5
+	L6Safety         Layer = 6
+	L7RAGRetrieval   Layer = 7
+	L8Agents         Layer = 8
+	L9APIGateway     Layer = 9
+	L10Application   Layer = 10
+	LDecision        Layer = 11
 )
 
 // Severity mirrors the ArgusSignal proto Severity enum.
@@ -53,7 +53,7 @@ type Signal struct {
 
 	// Classification
 	Layer    Layer
-	Category string   // e.g. "retrieval.search", "agent.tool_call"
+	Category string // e.g. "retrieval.search", "agent.tool_call"
 	Severity Severity
 
 	// Source metadata (set by the lib, verified by the agent)

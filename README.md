@@ -1,180 +1,210 @@
 <p align="center">
-  <img src="docs/assets/argus-logo.png" alt="Argus" width="220"/>
+  <img src="docs/assets/argus-logo.png" alt="Argus" width="200"/>
 </p>
 
 # ArgusSDK — Shadow-AI & GenAI Visibility Agent
 
-> **Status: production-ready for SIEMs (Windows, Linux, macOS); ArgusXDR
-> companion mode available.** The agent detects cloud and local AI-tool usage
-> across endpoints, ingests OpenTelemetry GenAI & MCP tool-call spans over
-> OTLP/HTTP, normalizes to OCSF v1.3.0, and forwards reliably via WAL-buffered
-> delivery to Kafka, Splunk HEC, Elasticsearch, Syslog, or ArgusXDR.
+**ArgusSDK (`argus-agent`)** is a lightweight, open-source endpoint and telemetry collection agent that gives security teams visibility into Shadow-AI and AI-agent activity across **Windows, Linux, and macOS** — normalizing detections to **OCSF v1.3.0** and delivering them reliably to **Kafka, Splunk HEC, Elasticsearch, Syslog, or ArgusXDR**.
 
 ---
 
-## The gap
+## Why ArgusSDK?
 
-Engineering, support, and analyst teams are adopting AI tools faster than
-security can see them — Copilot, Cursor, Windsurf/Codeium, Claude, ChatGPT,
-Gemini, local models via Ollama, and dozens more. Most of this is **invisible**
-to existing EDR/DLP: it looks like ordinary HTTPS to ordinary domains. Security
-teams can't answer the basic question: *which AI services are our endpoints
-actually talking to, and from which processes?*
+Engineering, support, and analyst teams adopt AI tools faster than security teams can inventory them — Copilot, Cursor, Windsurf, Claude, ChatGPT, Gemini, local Ollama/LM Studio/vLLM runtimes, and autonomous MCP-enabled agents. Existing EDR/DLP often misses these signals or lacks AI-specific normalization.
 
-**Argus exists to make that visible** — a lightweight endpoint agent that detects
-AI-service access (by the hostname seen in DNS, plus local inference ports),
-normalizes it to [OCSF](https://schema.ocsf.io/), and forwards it to the SIEM you
-already run. It is deliberately **low-privilege and observe-only**: no process
-enumeration, no file monitoring, no packet/content capture.
+**ArgusSDK** bridges both worlds in one low-privilege, observe-only agent:
+1. **Endpoint Shadow-AI Discovery (EUC):** Detects cloud AI services (by DNS/IP) and local inference ports (`11434`, `1234`, `8000`) with process attribution.
+2. **AI Agent & MCP Telemetry (OTLP):** Accepts OpenTelemetry GenAI and Model Context Protocol (`mcp.*`, `execute_tool`, `chat`) spans over `POST /v1/traces`.
+3. **Resilient SIEM Delivery:** Normalizes to OCSF v1.3.0 and delivers through a 4-worker dispatcher backed by a disk Write-Ahead Log (`wal-*.seg`) so SIEM outages never drop events.
 
-## What it is
+> **Scope (by design):** ArgusSDK is **observe-only**. Enforcement (allow, alert, or block) belongs in your firewall, proxy/CASB, EDR, or MDM consuming ArgusSDK's OCSF output.
 
-A standalone, config-driven collection agent (mental model: NXLog/rsyslog, but
-for AI-tool telemetry). It collects signals from two sources — an **EUC**
-collector (Shadow-AI on endpoints) and a **gRPC ingest** listener (for the
-Python/TypeScript instrumentation libraries) — and routes them to configured
-outputs (Kafka, Splunk, Elastic, syslog, or ArgusXDR), translating to OCSF for
-non-XDR destinations.
+---
 
+## Architecture
+
+![ArgusSDK End-to-End Architecture](docs/assets/architecture-overview.png)
+
+```mermaid
+flowchart LR
+    subgraph Sources["Signal Sources"]
+        W["Windows\nETW DNS-Client + gopsutil"]
+        L["Linux\neBPF + DNS Sniffer / IP-Cache + gopsutil"]
+        M["macOS\nDNS IP-Cache + gopsutil"]
+        O["AI Agents & MCP\nOTLP/HTTP :4318 + gRPC :5002"]
+    end
+
+    subgraph Agent["ArgusSDK Agent"]
+        I["Ingest Loop"] --> OCSF["OCSF v1.3.0 Mapper"] --> D["Dispatcher (4 workers)"]
+        D <-->|OnFailure / Drain| WAL["Disk WAL Buffer\n+ Auto-Reconnect"]
+        OBS["/healthz  /readyz  /metrics"]
+    end
+
+    subgraph Outputs["SIEM & XDR Destinations"]
+        K["Apache Kafka\n(OCSF JSON)"]
+        SP["Splunk HEC\n(OCSF NDJSON)"]
+        ES["Elasticsearch\n(ECS + OCSF)"]
+        SY["Syslog\n(CEF / RFC 5424)"]
+        XDR["ArgusXDR\n(Native Proto gRPC)"]
+    end
+
+    W & L & M & O --> I
+    D --> K & SP & ES & SY & XDR
 ```
-AI tool on endpoint ──DNS/conn/port──▶ EUC collector ─┐
-                                                       ├─▶ OCSF 1.3 ─▶ outputs[] ─▶ your SIEM
-OTel GenAI / MCP / SDK ──OTLP/gRPC──▶ ingest listener ─┘   (WAL buffer on outage)
+
+---
+
+## Data Workflow & OCSF v1.3.0 Mapping
+
+![ArgusSDK Data Workflow](docs/assets/data-workflow.png)
+
+| Signal | Source | OCSF v1.3.0 Class | Key Fields Populated |
+|---|---|---|---|
+| `euc.ai_access` | Windows ETW / Linux eBPF+DNS / macOS IP-cache | `4003` **DNS Activity** | `query.hostname`, `dst_endpoint.hostname`, `actor.process.name` |
+| `euc.local_inference` | `gopsutil` port sampler (`11434`, `1234`, `8000`) | `4001` **Network Activity** | `dst_endpoint.ip`, `dst_endpoint.port`, `actor.process.name` |
+| `mcp.*` / `agent.*` | OTLP `/v1/traces` (`mcp.method.name`, `execute_tool`) | `6003` **API Activity** | `api.operation`, `api.service.name`, `api.request.uid` |
+| `llm.*` | OTLP `/v1/traces` (`gen_ai.*`) / SDK gRPC | `4002` **HTTP Activity** | `http_request.http_method`, `http_request.url`, `http_response.code` |
+
+```mermaid
+flowchart LR
+    B["Signal Batch"] --> D["Dispatcher"]
+    D -->|SIEM Reachable| OK["Deliver to SIEM"]
+    D -->|Delivery Error| WAL["OnFailure -> Disk WAL (wal-*.seg)"]
+    WAL -->|Background Reconnect + 5s Drain| D
 ```
 
-**Scope (by design).** Argus is **visibility only** — it surfaces *which* AI
-services are in use, with process attribution. Acting on that (allow, alert, or
-block) is done by the controls you **already run** — firewall, proxy/CASB, EDR,
-MDM — consuming Argus's OCSF output. Argus deliberately stays observe-only and
-low-privilege; enforcement is **not a goal** of this project, by design.
+See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for the full layer-by-layer OCSF table, Elastic ECS field projection, Syslog CEF extensions, and security posture.
 
-## Capabilities
+---
 
-Honest matrix — ✅ verified live, ⚠️ in-tree but unverified, ❌ not implemented.
+## Platform & SIEM Capabilities
 
 | Capability | Windows | Linux | macOS |
 |---|---|---|---|
-| **Cloud AI detection** (Copilot/Cursor/Claude/Gemini/… by DNS/IP) | ✅ ETW DNS-Client | ✅ eBPF + DNS sniffer/IP-cache | ✅ DNS IP-cache + gopsutil |
-| **Local inference detection** (Ollama/LM Studio/vLLM ports) | ✅ gopsutil | ✅ gopsutil + eBPF | ✅ gopsutil |
-| **OTel GenAI & MCP telemetry** (`POST /v1/traces` OTLP/HTTP) | ✅ | ✅ | ✅ |
-| **Signal pipeline → SIEM (OCSF v1.3.0)** | ✅ Kafka / Splunk / Elastic / Syslog (WAL-buffered) | ✅ (same code) | ✅ (same code) |
-| **Process attribution on detections** | ✅ PID lookup | ✅ eBPF comm + gopsutil | ✅ gopsutil PID lookup |
-| **Supply-chain signing** (cosign + SLSA provenance) | ✅ | — | — |
+| **Cloud AI detection** (Copilot, Claude, Cursor, Gemini, …) | ✅ ETW DNS-Client | ✅ eBPF + DNS sniffer / IP-cache | ✅ DNS IP-cache + `gopsutil` |
+| **Local inference detection** (Ollama, LM Studio, vLLM) | ✅ `gopsutil` (deduped) | ✅ `gopsutil` + loopback eBPF | ✅ `gopsutil` |
+| **Process attribution** | ✅ PID lookup | ✅ eBPF `comm` + `gopsutil` | ✅ `gopsutil` PID lookup |
+| **OTel GenAI & MCP telemetry** (`POST /v1/traces`) | ✅ | ✅ | ✅ |
+| **SIEM outputs (WAL-buffered)** | Kafka, Splunk HEC, Elastic, Syslog | Kafka, Splunk HEC, Elastic, Syslog | Kafka, Splunk HEC, Elastic, Syslog |
+| **Release packages** | `.zip` + `.msi` | `.tar.gz`, `.deb`, `.rpm` | `.tar.gz` + `.pkg` (unsigned) |
+| **Supply-chain provenance** | `cosign` + SLSA | `cosign` + SLSA | `cosign` + SLSA |
 
-What "verified" means here: run on a real host, observed end-to-end. For example
-the agent detected `claude.exe → api.anthropic.com` and delivered it as an OCSF
-`euc.ai_access` event to Kafka, with the originating process name.
+### Current Limitations (Transparent Status)
 
-## What it does NOT do yet
+- **Unsigned Windows MSI & macOS `.pkg`:** Artifacts carry Sigstore `cosign` keyless signatures and SLSA build provenance, but do not yet have Authenticode or Apple Developer ID notarization certificates. Expect SmartScreen on Windows or Gatekeeper on macOS Finder double-click (CLI install on macOS works cleanly via `sudo installer -pkg ... -target /`).
+- **macOS `NEDNSProxyProvider`:** Deferred because it requires a paid Apple Developer Network Extension entitlement and MDM distribution; macOS uses the no-root `dnsCache` + `gopsutil` collector instead.
+- **ArgusXDR companion mode:** Tested against an in-process mock XDR server (`internal/agent/xdr_integration_test.go`); not yet validated against a live ArgusXDR deployment.
+- **Fleet scale:** Not yet load-tested at large enterprise fleet scale.
 
-Being explicit so no one assumes coverage they don't have — the worst failure
-mode for a security tool:
+---
 
-- **No cloud-AI detection on Linux or macOS.** The hostname match needs DNS
-  capture (Windows uses the ETW DNS-Client provider); the Linux eBPF and macOS
-  Network-Extension equivalents are **not implemented/verified**. On those
-  platforms only local-inference ports may be seen, and that path is unverified.
-- **Only the Kafka output is proven end-to-end through the agent.** Elastic and
-  Splunk connectors pass integration tests in CI; the full ingest→route→deliver
-  path has only been exercised live for Kafka. Treat the rest as beta.
-- **Remote/XDR mode is mock-tested only** — never run against a live ArgusXDR.
-- **Installers are unsigned** — expect SmartScreen/Gatekeeper prompts until
-  code-signing certificates are configured.
-- **Not load/scale tested** for large fleets.
+## Installation
 
-## Install (Windows)
+Download the latest release assets from **[Releases](https://github.com/kairos-dev-kairos-ecl/ArgusSDK/releases)**.
 
-Download `argus-agent_<version>_windows_amd64.msi` from the
-[latest release](https://github.com/kairos-dev-kairos-ecl/ArgusSDK/releases).
+### Windows (MSI)
 
 ```powershell
-# interactive, or silent for MDM/Intune:
+# Interactive or silent (MDM / Intune):
 msiexec /i argus-agent_<version>_windows_amd64.msi /quiet
 ```
 
-The installer registers and starts the **argus-agent** Windows service
-(auto-start), writes a default config to `C:\ProgramData\argus-agent\agent.yaml`,
-and logs to `C:\ProgramData\argus-agent\logs\agent.log`. The default runs in
-local mode (no credentials). Edit the config to add your output, then:
+- Installs to `C:\Program Files\ArgusSDK\argus-agent.exe` and registers the `argus-agent` Windows service (`local` mode by default).
+- Config: `C:\ProgramData\argus-agent\agent.yaml` (preserved on upgrade; ACL-restricted to `Administrators`/`SYSTEM` write).
+- Apply changes: `Restart-Service argus-agent`.
 
-```powershell
-Restart-Service argus-agent
+### Linux (`.deb` / `.rpm` + systemd)
+
+```bash
+# Debian / Ubuntu
+sudo dpkg -i argus-agent_<version>_linux_amd64.deb
+
+# RHEL / Fedora / Rocky
+sudo rpm -Uvh argus-agent_<version>_linux_amd64.rpm
 ```
 
-> **Linux / macOS:** not published yet. The `.deb`/`.rpm`/systemd, launchd, and
-> container assets live under `packaging/` and `deploy/` for testing and
-> contributors, but are intentionally **not** in the release until verified.
-> Build from source at your own risk: `go build ./cmd/argus-agent`.
+- Installs `/usr/bin/argus-agent`, creates unprivileged `argus-agent` user, and enables `argus-agent.service` (`CAP_BPF` + `CAP_PERFMON` ambient capabilities, `NoNewPrivileges=true`).
+- Config: `/etc/argus-agent/agent.yaml`.
+- Apply changes: `sudo systemctl restart argus-agent` (or `sudo systemctl reload argus-agent` for bounded SIGHUP hot-reload of EUC watch lists and log level).
+
+### macOS (`.pkg` or `.tar.gz`)
+
+```bash
+# Option 1: .pkg installer (CLI bypasses Finder Gatekeeper prompt)
+sudo installer -pkg argus-agent_<version>_darwin_arm64.pkg -target /
+
+# Option 2: .tar.gz archive
+tar -xzf argus-agent_<version>_darwin_arm64.tar.gz
+sudo ./packaging/macos/install.sh
+sudo launchctl load -w /Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist
+```
+
+- Config: `/etc/argus-agent/agent.yaml`. Runs under dedicated `_argus-agent` user.
+
+### Docker & Kubernetes
+
+```bash
+docker build -t argus-agent:latest -f Dockerfile .
+kubectl apply -f deploy/kubernetes/deployment.yaml
+```
+
+---
+
+## OTLP GenAI & MCP Quickstart
+
+Enable the OTLP/HTTP receiver in `agent.yaml` (enabled by default in `agent.default.yaml`):
+
+```yaml
+ingest:
+  listen:
+    grpc: "127.0.0.1:5002"
+    otlp: "127.0.0.1:4318"
+```
+
+Point any OpenTelemetry GenAI / MCP SDK or collector (e.g. OpenLLMetry, OpenLIT, Claude/MCP instrumentation) using OTLP/HTTP JSON:
+
+```bash
+export OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/json
+export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://127.0.0.1:4318/v1/traces
+```
+
+---
 
 ## Configuration
 
-The agent is driven by one YAML file. Full reference:
-**[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**. The essentials:
+See **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)** and **[config/agent.example.yaml](config/agent.example.yaml)** for the complete YAML schema, `${ARGUS_SDK_*}` secret expansion, TLS 1.3 settings, and SIEM output examples (Kafka, Splunk HEC, Elasticsearch, Syslog, ArgusXDR).
 
-- **What to watch** — `ingest.euc.ai_endpoints` (added to a built-in catalog of
-  common AI services) and `local_inference_ports`.
-- **Where detections go** — `outputs[]` (Kafka/Splunk/Elastic/syslog/ArgusXDR;
-  set `ocsf: true` to translate). **This — not the agent log — is where your
-  detections end up.**
-- **Agent's own log** — `logging.file` is diagnostics only.
+---
 
-## How it works
+## Repository Layout
 
-- **EUC collector** (`internal/collector/euc/`) — Windows uses ETW: the
-  **DNS-Client** provider for hostname-based cloud-AI detection, plus a gopsutil
-  sampler for local-inference ports. Linux (eBPF) and macOS (gopsutil sampler;
-  Network Extension deferred) are present but unverified.
-- **OCSF mapper** (`internal/ocsf/`) — translates signals to OCSF v1.3 for
-  external destinations; ArgusXDR receives the native `ArgusSignal` proto.
-- **Dispatcher + WAL buffer** — fans batches to outputs; persists to a
-  write-ahead log during outages and drains on reconnect.
-- **Observability** — `/healthz`, `/readyz`, Prometheus `/metrics`.
+```text
+├── cmd/argus-agent/       # Agent CLI & Windows service entrypoint
+├── config/                # Default & example YAML configurations
+├── deploy/kubernetes/     # Kubernetes deployment manifests
+├── docs/                  # Architecture, configuration, releasing & assets
+├── gen/go/sdk/v1/         # Generated protobuf/gRPC Go bindings
+├── internal/              # Core agent, collectors (euc/llm/otlp), OCSF, WAL, connectors
+├── packaging/             # OS installers (linux/{nfpm,systemd}, macos, windows)
+├── pkg/signal/            # Public Go signal types
+├── proto/sdk/v1/          # SDKIngestService protobuf definition
+├── test/llmsignal/        # Local Ollama/vLLM test suite
+└── testdata/dryrun/       # Sample signal fixtures
+```
 
-## Roadmap (the work to ship it fully)
+---
 
-In rough priority order. **Help wanted — see [Contributing](#contributing).**
+## Documentation
 
-1. **Linux cloud-AI detection** — DNS capture via eBPF, to reach Windows parity.
-2. **macOS cloud-AI detection** — `NEDNSProxyProvider` Network Extension (needs
-   signing/notarization) + a `.pkg` installer.
-3. **End-to-end verification of every output** (Splunk/Elastic/syslog/ArgusXDR),
-   not just Kafka.
-4. **Coverage/health telemetry** — so operators can prove the agent is actually
-   seeing traffic (avoid silent gaps).
-5. **Code signing** (Authenticode + Apple notarization) and real-XDR validation.
-
-## Contributing
-
-This is an honest early-stage project and contributions are very welcome —
-especially the roadmap items above. Please:
-
-- Open an issue describing the change before large work.
-- Submit focused **pull requests** with tests; CI (`go build`/`vet`/`test`,
-  race, cross-compile) must pass.
-- For a new platform detector or output, include an integration test and, where
-  possible, evidence of a live run.
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for build/test details and
-[SECURITY.md](SECURITY.md) for vulnerability reporting.
-
-## Relationship to ArgusXDR
-
-ArgusSDK is a **sibling project**, not part of ArgusXDR. The only shared artifact
-is the `ArgusSignal` protobuf schema (used for Mode-1 output). Do not import
-XDR-internal packages from the SDK.
-
-## Documentation & project
-
-| | |
+| Document | Purpose |
 |---|---|
-| Configuration & rules (YAML reference) | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) |
-| Release notes | [CHANGELOG.md](CHANGELOG.md) |
-| Building & cutting a release | [docs/RELEASING.md](docs/RELEASING.md) |
-| Contributing & local development | [CONTRIBUTING.md](CONTRIBUTING.md) |
-| Security policy & disclosure | [SECURITY.md](SECURITY.md) |
-| License | [Apache-2.0](LICENSE) |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Deep-dive on collectors, OCSF v1.3.0 mapping, WAL recovery, and metrics |
+| [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | Full YAML reference, `${VAR}` secret injection, and SIEM output keys |
+| [docs/RELEASING.md](docs/RELEASING.md) | Release process, cosign verification, and Homebrew tap notes |
+| [CHANGELOG.md](CHANGELOG.md) | Version history |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Local development, `go test -race`, and PR guidelines |
+| [SECURITY.md](SECURITY.md) | Vulnerability reporting and security posture |
 
 ## License
 
-ArgusSDK is licensed under the [Apache License 2.0](LICENSE). © 2026 Kairos
-Foundation. Contributions are accepted under the same license.
+ArgusSDK is licensed under the [Apache License 2.0](LICENSE). © 2026 Kairos Foundation.

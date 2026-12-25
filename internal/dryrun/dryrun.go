@@ -81,11 +81,11 @@ type Report struct {
 
 // ValidationError describes a single validation failure for one signal.
 type ValidationError struct {
-	Index   int    // zero-based position in the input file
+	Index    int // zero-based position in the input file
 	SignalID string
-	Stage   string // "proto" | "ocsf_structural" | "ocsf_schema"
-	Field   string
-	Message string
+	Stage    string // "proto" | "ocsf_structural" | "ocsf_schema"
+	Field    string
+	Message  string
 }
 
 func (e ValidationError) Error() string {
@@ -125,7 +125,7 @@ func Run(cfg Config) (*Report, error) {
 	mapper := ocsf.NewMapper(cfg.MapperProductVersion, cfg.MapperAgentHostname)
 
 	report := &Report{
-		Total:        len(signals),
+		Total:         len(signals),
 		ProtoJSONFile: filepath.Join(cfg.OutputDir, "signals-proto.json"),
 		ProtoBinFile:  filepath.Join(cfg.OutputDir, "signals-proto.pb"),
 		OCSFJSONFile:  filepath.Join(cfg.OutputDir, "signals-ocsf.json"),

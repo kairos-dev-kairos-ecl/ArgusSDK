@@ -115,8 +115,8 @@ func TestDecodeEvent_MatchesAIEndpoint(t *testing.T) {
 	binary.NativeEndian.PutUint32(raw[0:4], 1234) // PID
 	// DPort in big-endian network byte order as the kernel writes it.
 	// We want port 443; as a big-endian uint16 that is stored at raw[4:6].
-	raw[4] = 0x01 // 0x01BB = 443 — big-endian high byte
-	raw[5] = 0xBB //             low byte
+	raw[4] = 0x01                              // 0x01BB = 443 — big-endian high byte
+	raw[5] = 0xBB                              //             low byte
 	binary.NativeEndian.PutUint16(raw[6:8], 2) // AF_INET=2
 	// SAddr: 127.0.0.1 in first 4 bytes.
 	copy(raw[8:12], []byte{127, 0, 0, 1})
@@ -193,9 +193,9 @@ func TestBoundedCString(t *testing.T) {
 		want   string
 	}{
 		{[]byte{'h', 'i', 0, 'X'}, 16, "hi"},
-		{[]byte{'a', 'b', 'c'}, 2, "ab"},         // truncated at maxLen before null
-		{[]byte{0, 'a', 'b'}, 16, ""},             // leading null
-		{[]byte{'a', 'b', 'c'}, 16, "abc"},        // no null in slice
+		{[]byte{'a', 'b', 'c'}, 2, "ab"},   // truncated at maxLen before null
+		{[]byte{0, 'a', 'b'}, 16, ""},      // leading null
+		{[]byte{'a', 'b', 'c'}, 16, "abc"}, // no null in slice
 		{[]byte{'c', 'u', 'r', 'l', 0}, 16, "curl"},
 	}
 	for _, tc := range cases {
