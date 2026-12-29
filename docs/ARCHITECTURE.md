@@ -53,7 +53,7 @@ Each platform implements `euc.OSCollector` behind OS build tags, sharing a unifi
 |---|---|---|---|---|
 | **Windows** (`windows.go`) | Real-time ETW `Microsoft-Windows-DNS-Client` (Event ID `3006`) + `Kernel-Network` | `gopsutil` TCP table poll (5s) with 30s cross-poll dedup | `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `QueryFullProcessImageNameW` | `Performance Log Users` for ETW; degrades to `gopsutil` local-port polling if denied |
 | **Linux** (`linux.go`, `linux_dns.go`) | `dnsCache` IP→host map + `gopsutil` `ESTABLISHED` TCP table poll (2s) + optional `AF_PACKET` DNS query sniffer | `gopsutil` TCP table poll (2s) | `gopsutil/v4/process` PID lookup; usually blank for other users' processes | None required; `CAP_NET_RAW` enables the DNS sniffer |
-| **macOS** (`darwin.go`) | `dnsCache` IP→host map + `gopsutil` `ESTABLISHED` TCP table poll (2s) | `gopsutil` `LISTEN` / loopback `ESTABLISHED` poll (2s) | `gopsutil/v4/process` PID lookup | Runs without root, but then sees only its own user's connections |
+| **macOS** (`darwin.go`) | `dnsCache` IP→host map + `gopsutil` `ESTABLISHED` TCP table poll (2s) | `gopsutil` `LISTEN` / loopback `ESTABLISHED` poll (2s) | `gopsutil/v4/process` PID lookup | Root: without it, `lsof` shows only the agent's own connections. Installed in `/Library/ArgusSDK`, which only root can change |
 
 **Linux eBPF is not active yet.** The code to load `tcp_v4_connect`/`tcp_v6_connect`
 kprobes exists, but the committed object files (`tcpconnect_bpfel.o`,
@@ -137,7 +137,7 @@ sequenceDiagram
 
 - **Transport:** `connector.NewTLSConfig` enforces `TLS 1.3` minimum and never sets `InsecureSkipVerify`.
 - **Secrets:** Output credentials support `${ENV_VAR}` expansion at runtime; remote-mode XDR identity/credentials are stored AES-256-GCM encrypted in `agent-state.json` (`ARGUS_MASTER_KEY`).
-- **Least privilege:** Linux `systemd` runs as `argus-agent` with `NoNewPrivileges=true` and `ProtectSystem=strict`; macOS `launchd` runs as `_argus-agent`; Kubernetes runs as non-root UID `65532`; Windows MSI locks `C:\ProgramData\argus-agent` ACLs to `Administrators`/`SYSTEM` write and `Users` read/execute.
+- **Least privilege:** Linux `systemd` runs as `argus-agent` with `NoNewPrivileges=true` and `ProtectSystem=strict`; macOS `launchd` runs as root, because macOS hides other users' connections from restricted accounts; Kubernetes runs as non-root UID `65532`; Windows MSI locks `C:\ProgramData\argus-agent` ACLs to `Administrators`/`SYSTEM` write and `Users` read/execute.
 - **Bounded SIGHUP reload:** Only `ingest.euc` watch lists and `logging.level` reload on `SIGHUP`; outputs, TLS, and auth topology require a service restart.
 - **Observability (`127.0.0.1:9090`):**
   - `GET /healthz`: process liveness (`200 ok`)

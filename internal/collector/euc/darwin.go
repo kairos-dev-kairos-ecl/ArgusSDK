@@ -23,6 +23,9 @@
 // process enumeration, no packet capture) and produces the same Observation
 // shape, making it a correct and shippable v1.0 implementation.
 //
+// The code needs no root, but macOS then shows it only its own user's sockets, so
+// the packaged launchd service runs as root.
+//
 // Low-privilege contract preserved: SC-6, T-06-11, ASVS V4.
 package euc
 

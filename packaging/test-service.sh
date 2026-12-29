@@ -38,17 +38,19 @@ echo "service health, user and disk buffer OK"
 # connection to a cloud AI host. The cloud check only reports, because it depends
 # on the network; the app name only reports, because Linux usually cannot see it.
 other="${SUDO_USER:-nobody}"
-sudo -u "$other" python3 -m http.server 11434 --bind 127.0.0.1 >/dev/null 2>&1 &
-(sleep 40 | sudo -u "$other" openssl s_client -connect api.openai.com:443 >/dev/null 2>&1) &
-sleep 25
-for text in euc.local_inference euc.ai_access openssl; do
-    if grep -aqr "$text" /var/lib/argus-agent/buffer; then
-        echo "DETECTION $text: seen"
-    else
-        echo "DETECTION $text: NOT seen"
-        [ "$text" != euc.local_inference ] || fail "local model port not detected"
-    fi
+seen() { LC_ALL=C grep -aqr "$1" /var/lib/argus-agent/buffer; }
+sudo -u "$other" nc -l 127.0.0.1 11434 </dev/null >/dev/null 2>&1 &
+(sleep 60 | sudo -u "$other" openssl s_client -connect api.openai.com:443) >/dev/null 2>&1 &
+i=0
+until { seen euc.local_inference && seen euc.ai_access; } || [ "$i" -ge 45 ]; do
+    i=$((i + 1))
+    sleep 1
 done
+for text in euc.local_inference euc.ai_access openssl; do
+    if seen "$text"; then echo "DETECTION $text: seen"; else echo "DETECTION $text: NOT seen"; fi
+done
+seen euc.local_inference || fail "local model port not detected"
+pkill -f 'nc -l 127.0.0.1 11434' || true
 if [ "$(uname)" = Darwin ]; then
     ls -ldn /Library /Library/ArgusSDK /Library/ArgusSDK/argus-agent /etc/argus-agent/agent.yaml
     [ -z "$(find /Library/ArgusSDK \( ! -user root -o -perm -020 -o -perm -002 \))" ] ||

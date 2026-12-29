@@ -36,7 +36,7 @@ On Windows, put paths in **single quotes** (`'C:\ProgramData\...'`). In double q
 YAML treats `\` as an escape character, and the agent stops with a config error.
 
 The service account must be able to read the file. If you replace it on Linux, keep
-`root:argus-agent` and mode `0640`; on macOS, keep the owner `_argus-agent`.
+`root:argus-agent` and mode `0640`; on macOS, keep it `root:wheel` and mode `0600`.
 
 ## Defining what to watch — `ingest.euc` (the rules)
 

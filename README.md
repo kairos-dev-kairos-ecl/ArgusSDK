@@ -4,7 +4,7 @@
 
 # ArgusSDK — Shadow-AI & GenAI Visibility Agent
 
-**ArgusSDK (`argus-agent`)** is a lightweight, open-source endpoint and telemetry collection agent that gives security teams visibility into Shadow-AI and AI-agent activity on **Windows and Linux**, with macOS support still limited — normalizing detections to **OCSF v1.3.0** and delivering them reliably to **Kafka, Splunk HEC, Elasticsearch, Syslog, or ArgusXDR**.
+**ArgusSDK (`argus-agent`)** is a lightweight, open-source endpoint and telemetry collection agent that gives security teams visibility into Shadow-AI and AI-agent activity across **Windows, Linux, and macOS** — normalizing detections to **OCSF v1.3.0** and delivering them reliably to **Kafka, Splunk HEC, Elasticsearch, Syslog, or ArgusXDR**.
 
 ---
 
@@ -77,9 +77,9 @@ See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for the full layer-by-layer
 
 | Capability | Windows | Linux | macOS |
 |---|---|---|---|
-| **Cloud AI detection** (Copilot, Claude, Cursor, Gemini, …) | ✅ ETW DNS-Client | ✅ DNS IP-cache + `gopsutil` | ⚠️ Not for other users' apps |
-| **Local inference detection** (Ollama, LM Studio, vLLM) | ✅ `gopsutil` | ✅ `gopsutil` | ⚠️ Not for other users' apps |
-| **Process attribution** | ✅ PID lookup | ⚠️ Usually blank for other users' processes | ⚠️ Same as detection |
+| **Cloud AI detection** (Copilot, Claude, Cursor, Gemini, …) | ✅ ETW DNS-Client | ✅ DNS IP-cache + `gopsutil` | ✅ DNS IP-cache + `lsof` |
+| **Local inference detection** (Ollama, LM Studio, vLLM) | ✅ `gopsutil` | ✅ `gopsutil` | ✅ `lsof` |
+| **Process attribution** | ✅ PID lookup | ⚠️ Usually blank for other users' processes | ✅ PID lookup |
 | **OTel GenAI & MCP telemetry** (`POST /v1/traces`) | ✅ | ✅ | ✅ |
 | **SIEM outputs (WAL-buffered)** | Kafka, Splunk HEC, Elastic, Syslog | Kafka, Splunk HEC, Elastic, Syslog | Kafka, Splunk HEC, Elastic, Syslog |
 | **Release packages** | `.zip` + `.msi` | `.tar.gz`, `.deb`, `.rpm` | `.tar.gz` + `.pkg` (unsigned) |
@@ -95,9 +95,8 @@ install-tested.
 
 ### Current Limitations (Transparent Status)
 
-- **macOS detection:** the packaged service runs as `_argus-agent`, and macOS does not show it other users' connections. In our install test it detected neither cloud AI nor local models used by another account. OTLP telemetry works.
 - **Linux eBPF is not active:** the shipped eBPF program is a placeholder, so the agent logs a warning, reports `argus_euc_degraded 1`, and polls the connection table every 2 seconds instead. Very short connections can be missed.
-- **Linux cloud detection matches IP addresses:** it compares connections with the addresses of known AI hosts, so services behind a shared CDN can be missed or misnamed. The more precise DNS sniffer needs `CAP_NET_RAW`, which the package does not grant.
+- **Linux and macOS cloud detection matches IP addresses:** it compares connections with the addresses of known AI hosts, so services behind a shared CDN can be missed or misnamed. On Linux, a more precise DNS sniffer is available but needs `CAP_NET_RAW`, which the package does not grant.
 - **Unsigned Windows MSI & macOS `.pkg`:** Artifacts carry Sigstore `cosign` keyless signatures and SLSA build provenance, but do not yet have Authenticode or Apple Developer ID notarization certificates. Expect SmartScreen on Windows or Gatekeeper on macOS Finder double-click (CLI install on macOS works cleanly via `sudo installer -pkg ... -target /`).
 - **macOS `NEDNSProxyProvider`:** Deferred because it requires a paid Apple Developer Network Extension entitlement and MDM distribution; macOS uses the no-root `dnsCache` + `gopsutil` collector instead.
 - **ArgusXDR companion mode:** Tested against an in-process mock XDR server (`internal/agent/xdr_integration_test.go`); not yet validated against a live ArgusXDR deployment.
@@ -149,8 +148,8 @@ sudo ./packaging/macos/install.sh
 sudo launchctl load -w /Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist
 ```
 
-- Config: `/etc/argus-agent/agent.yaml`. Runs under dedicated `_argus-agent` user.
-- See the macOS detection limit [above](#current-limitations-transparent-status).
+- Config: `/etc/argus-agent/agent.yaml`. Program: `/Library/ArgusSDK/argus-agent`.
+- The service runs as root. macOS shows other accounts only their own connections, so a restricted account cannot see which AI tools people use.
 
 ### Docker & Kubernetes
 

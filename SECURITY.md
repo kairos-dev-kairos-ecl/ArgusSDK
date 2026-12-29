@@ -38,7 +38,9 @@ endpoints:
 - **Secrets at rest:** Instance identity and credentials are stored in an
   AES-256-GCM encrypted state file (`agent-state.json`), never in plaintext.
   The master key is supplied via `ARGUS_MASTER_KEY` and never persisted.
-- **Least privilege:** The container image runs as a non-root user. The EUC
+- **Least privilege:** The container image and Linux service run as
+  non-root users. The Windows service runs as LocalSystem and the macOS service as
+  root, which each needs to see AI use by every account. The EUC
   collector observes only connection metadata for configured AI endpoints — no
   process enumeration, file monitoring, full packet capture, or payload
   inspection.

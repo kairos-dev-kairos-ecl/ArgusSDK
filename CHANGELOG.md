@@ -4,6 +4,19 @@ All notable changes to ArgusSDK are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **The macOS service now runs as root, and detection works.** As `_argus-agent` it
+  could see only its own connections and detected nothing. It now finds cloud AI and
+  local model use by any account, with the app name.
+- The macOS program moved to `/Library/ArgusSDK`, which only root can change.
+  `/usr/local/bin/argus-agent` is now a link to it.
+
+### Upgrading on macOS
+The unused `_argus-agent` account from 1.3.1 is left in place. To remove it:
+`sudo dscl . -delete /Users/_argus-agent`.
+
 ## [1.3.1] — 2026-12-29
 
 First published build of the 1.3 series; includes everything under 1.3.0 below.
