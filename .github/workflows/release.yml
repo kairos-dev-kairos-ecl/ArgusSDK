@@ -80,6 +80,11 @@ jobs:
             dist/*.tar.gz
           if-no-files-found: error
 
+      - name: Install the .deb and check the service runs
+        run: |
+          sudo dpkg -i dist/argus-agent_*_linux_x86_64.deb
+          sudo sh packaging/test-service.sh argus-agent
+
       - name: Keep the Linux packages (rehearsal)
         if: github.ref_type != 'tag'
         uses: actions/upload-artifact@v4
@@ -190,8 +195,9 @@ jobs:
           fi
           if [ ! -f /etc/argus-agent/agent.yaml ]; then
               cp /etc/argus-agent/agent.example.default.yaml /etc/argus-agent/agent.yaml
-              chmod 0640 /etc/argus-agent/agent.yaml
           fi
+          chown _argus-agent:wheel /etc/argus-agent/agent.yaml
+          chmod 0440 /etc/argus-agent/agent.yaml
           mkdir -p /var/lib/argus-agent /var/log/argus-agent
           chown -R _argus-agent:staff /var/lib/argus-agent /var/log/argus-agent
           launchctl unload /Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist 2>/dev/null || true
@@ -203,6 +209,11 @@ jobs:
             # Note: Apple Developer Program productsign + notarytool can be added here later to clear Gatekeeper.
             pkgbuild --root "${root}" --scripts "${scripts}" --identifier org.kairos-foundation.argus-agent --version "${v}" "${pkg}"
           done
+
+      - name: Install the .pkg and check the service runs
+        run: |
+          sudo installer -pkg argus-agent_*_macos_x86_64.pkg -target /
+          sudo sh packaging/test-service.sh _argus-agent
 
       - name: Keep the pkgs (rehearsal)
         if: github.ref_type != 'tag'

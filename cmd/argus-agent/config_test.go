@@ -8,6 +8,31 @@ import (
 	"github.com/spf13/viper"
 )
 
+func TestInitConfig_MissingAndUnreadable(t *testing.T) {
+	for name, tt := range map[string]struct {
+		path    string
+		wantErr bool
+	}{
+		"missing file is tolerated":   {filepath.Join(t.TempDir(), "absent.yaml"), false},
+		"unreadable file is an error": {t.TempDir(), true}, // reading a directory fails
+	} {
+		t.Run(name, func(t *testing.T) {
+			viper.Reset()
+			configErr = nil
+			t.Cleanup(func() { viper.Reset(); configErr = nil; cfgFile = "" })
+			cfgFile = tt.path
+			viper.SetConfigType("yaml")
+			initConfig()
+			if (configErr != nil) != tt.wantErr {
+				t.Fatalf("configErr = %v, wantErr %v", configErr, tt.wantErr)
+			}
+			if viper.GetString("buffer.dir") == "" {
+				t.Fatal("buffer.dir has no default")
+			}
+		})
+	}
+}
+
 func TestInitConfig_ParseErrors(t *testing.T) {
 	tests := []struct {
 		name, body string

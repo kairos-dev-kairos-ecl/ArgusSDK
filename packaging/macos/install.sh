@@ -39,6 +39,9 @@ fi
 
 mkdir -p /var/lib/argus-agent /var/log/argus-agent
 chown -R _argus-agent:staff /var/lib/argus-agent /var/log/argus-agent
+# The daemon runs as _argus-agent; nobody else needs to read credentials.
+chown _argus-agent:wheel "$CONFDIR/agent.yaml"
+chmod 0440 "$CONFDIR/agent.yaml"
 
 install -m 0644 packaging/macos/org.kairos-foundation.argus-agent.plist "$PLIST"
 

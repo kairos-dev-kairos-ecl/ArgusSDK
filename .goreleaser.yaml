@@ -104,8 +104,11 @@ nfpms:
       - src: config/agent.default.yaml
         dst: /etc/argus-agent/agent.yaml
         type: config|noreplace
+        # The service runs as argus-agent and must be able to read this.
         file_info:
           mode: 0640
+          owner: root
+          group: argus-agent
       - src: config/agent.example.yaml
         dst: /etc/argus-agent/agent.example.yaml
         type: config

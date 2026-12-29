@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -20,7 +22,7 @@ import (
 
 var cfgFile string
 
-// configErr is a config file parse failure, reported by runAgent. Running on
+// configErr is a config file that exists but cannot be used, reported by runAgent. Running on
 // with an empty config would only surface later as a misleading error.
 var configErr error
 
@@ -68,18 +70,31 @@ func initConfig() {
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	viper.AutomaticEnv()
 
+	// Without a directory the disk buffer cannot write, and events are lost
+	// while an output is down.
+	viper.SetDefault("buffer.dir", defaultBufferDir())
+
 	if err := viper.ReadInConfig(); err != nil {
 		// A missing file is tolerated (settings may come from the environment);
-		// a file that exists but is not valid YAML is not.
-		var parseErr viper.ConfigParseError
-		if errors.As(err, &parseErr) {
-			configErr = fmt.Errorf("config file %s: %w", viper.ConfigFileUsed(), err)
+		// a file that exists but is unreadable or not valid YAML is not.
+		var notFound viper.ConfigFileNotFoundError
+		if errors.As(err, &notFound) || errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "no config file: %v\n", err)
 			return
 		}
-		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
-			fmt.Fprintf(os.Stderr, "config read error: %v\n", err)
-		}
+		configErr = fmt.Errorf("config file %s: %w", viper.ConfigFileUsed(), err)
 	}
+}
+
+// defaultBufferDir is where the installers' service accounts can write.
+func defaultBufferDir() string {
+	if runtime.GOOS == "windows" {
+		if dir := os.Getenv("ProgramData"); dir != "" {
+			return filepath.Join(dir, "argus-agent", "buffer")
+		}
+		return `C:\ProgramData\argus-agent\buffer`
+	}
+	return "/var/lib/argus-agent/buffer"
 }
 
 func runAgent(_ *cobra.Command, _ []string) error {
