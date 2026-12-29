@@ -9,6 +9,18 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
+## Rehearse first
+
+Pushing a `release-rehearsal/**` branch runs the same workflow without signing,
+attesting or creating a release. It installs and tests the Windows MSI, and
+leaves every package as a workflow artifact:
+
+```bash
+git push origin HEAD:release-rehearsal/v1.3.1
+```
+
+A rehearsal does not exercise cosign, provenance or the upload to the release.
+
 ## What gets produced
 
 | Artifact | Platforms |
@@ -39,7 +51,7 @@ is **nothing to configure** — these run on the workflow's own identity.
   ```
 - **SLSA build provenance** for every artifact:
   ```bash
-  gh attestation verify argus-agent_1.0.0_linux_amd64.tar.gz \
+  gh attestation verify argus-agent_1.0.0_linux_x86_64.tar.gz \
     --repo kairos-dev-kairos-ecl/ArgusSDK
   ```
 

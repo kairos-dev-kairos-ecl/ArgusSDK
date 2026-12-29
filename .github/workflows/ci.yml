@@ -118,3 +118,30 @@ jobs:
       - name: Run integration tests
         run: make test-int
         timeout-minutes: 15
+
+  # Job (e): build the Windows MSI, install it, and check the service really runs.
+  windows-msi:
+    name: Windows MSI Install
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.1"
+
+      - name: Build agent
+        run: go build -o bin/argus-agent.exe ./cmd/argus-agent
+
+      - name: Install WiX
+        run: dotnet tool install --global wix --version 5.0.2
+
+      - name: Build MSI
+        shell: pwsh
+        run: ./packaging/windows/build-msi.ps1 -Version 0.0.1 -Exe bin/argus-agent.exe -OutFile argus-agent-ci.msi
+
+      - name: Install the MSI and check the service runs
+        shell: pwsh
+        run: ./packaging/windows/test-msi.ps1 -Msi argus-agent-ci.msi

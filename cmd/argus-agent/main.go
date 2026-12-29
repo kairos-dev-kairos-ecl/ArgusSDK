@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -18,6 +19,10 @@ import (
 )
 
 var cfgFile string
+
+// configErr is a config file parse failure, reported by runAgent. Running on
+// with an empty config would only surface later as a misleading error.
+var configErr error
 
 // version is the agent version. It is overridden at build time via
 // -ldflags "-X main.version=<tag>" (see Dockerfile). Defaults to "dev".
@@ -64,8 +69,13 @@ func initConfig() {
 	viper.AutomaticEnv()
 
 	if err := viper.ReadInConfig(); err != nil {
-		// Config file is optional at startup; agent will fail later if
-		// required fields (group_id, outputs) are missing.
+		// A missing file is tolerated (settings may come from the environment);
+		// a file that exists but is not valid YAML is not.
+		var parseErr viper.ConfigParseError
+		if errors.As(err, &parseErr) {
+			configErr = fmt.Errorf("config file %s: %w", viper.ConfigFileUsed(), err)
+			return
+		}
 		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
 			fmt.Fprintf(os.Stderr, "config read error: %v\n", err)
 		}
@@ -73,6 +83,11 @@ func initConfig() {
 }
 
 func runAgent(_ *cobra.Command, _ []string) error {
+	if configErr != nil {
+		reportStartupError(configErr)
+		return configErr
+	}
+
 	logger, atomicLevel, err := buildLogger()
 	if err != nil {
 		return fmt.Errorf("logger init: %w", err)

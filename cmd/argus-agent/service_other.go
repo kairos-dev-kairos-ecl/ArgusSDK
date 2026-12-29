@@ -15,3 +15,6 @@ import (
 func runAgentLifecycle(a *agent.Agent, _ *zap.Logger) error {
 	return a.Run()
 }
+
+// reportStartupError is a no-op here: systemd and launchd capture stderr.
+func reportStartupError(error) {}

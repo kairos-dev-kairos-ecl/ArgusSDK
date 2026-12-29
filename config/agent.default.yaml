@@ -56,6 +56,7 @@ logging:
   # file: when set, writes rotating JSON logs here in addition to stdout.
   # Important for a service (no console). The Windows installer sets this to
   # C:\ProgramData\argus-agent\logs\agent.log automatically.
+  # Put Windows paths in single quotes; backslashes are escapes in double quotes.
   # file: "/var/log/argus-agent/agent.log"
 
 observability:

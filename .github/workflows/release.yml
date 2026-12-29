@@ -10,12 +10,18 @@ name: release
 #   signature (add Apple Developer ID productsign + notarytool later to remove
 #   Gatekeeper prompts).
 #
+# Rehearsal: pushing a release-rehearsal/** branch runs the same jobs and leaves
+# the packages as workflow artifacts. It never signs, attests or creates a release:
+#   git push origin HEAD:release-rehearsal/v1.3.1
+#
 # Trust stack is fully FREE: Sigstore cosign keyless signing + GitHub SLSA
 # provenance, via the workflow's OIDC identity (no certificates).
 on:
   push:
     tags:
       - "v*"
+    branches:
+      - "release-rehearsal/**"
 
 permissions:
   contents: write # create GitHub Releases
@@ -25,6 +31,8 @@ permissions:
 jobs:
   goreleaser:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,17 +43,23 @@ jobs:
           go-version: "1.26.1"
 
       - name: Install cosign
+        if: github.ref_type == 'tag'
         uses: sigstore/cosign-installer@v3
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
         with:
           version: "~> v2"
-          args: release --clean
+          args: release --clean ${{ github.ref_type != 'tag' && '--snapshot --skip=publish,sign' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Read the version
+        id: version
+        run: echo "version=$(jq -er .version dist/metadata.json)" >> "$GITHUB_OUTPUT"
+
       - name: Attest build provenance (release artifacts)
+        if: github.ref_type == 'tag'
         uses: actions/attest-build-provenance@v1
         with:
           subject-path: |
@@ -55,33 +69,38 @@ jobs:
             dist/*.rpm
             dist/checksums.txt
 
+      # Hand the archives to the installer jobs directly. Downloading them from
+      # the draft release by tag is unsafe: with two drafts for one tag it can
+      # return binaries from a different run.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archives
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+      - name: Keep the Linux packages (rehearsal)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/checksums.txt
+          if-no-files-found: error
+
   windows-installer:
     runs-on: windows-latest
     needs: goreleaser
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download the Windows binary from the draft release
-        shell: pwsh
-        run: gh release download ${{ github.ref_name }} --repo ${{ github.repository }} -p "argus-agent_*_windows_amd64.zip" -D dl
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Stage installer inputs
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force build | Out-Null
-          $zip = Get-ChildItem dl/*.zip | Select-Object -First 1
-          Expand-Archive -Path $zip.FullName -DestinationPath build -Force
-          Copy-Item config/agent.default.yaml build/agent.yaml
-          # The service has no console; enable rotating file logs under ProgramData
-          # by activating the commented logging.file line (must stay under the
-          # logging: section, so replace the example line rather than append).
-          (Get-Content build/agent.yaml) `
-            -replace '^\s*#\s*file:\s*"/var/log/argus-agent/agent.log"', '  file: "C:\ProgramData\argus-agent\logs\agent.log"' `
-            | Set-Content build/agent.yaml
-          $v = "${{ github.ref_name }}".TrimStart("v")
-          (Get-Content packaging/windows/argus-agent.wxs) -replace '__VERSION__', $v | Set-Content build/argus-agent.wxs
+      - uses: actions/download-artifact@v4
+        with:
+          name: archives
+          path: dl
 
       - name: Install WiX
         # Pin to v5: WiX v6/v7 require accepting the OSMF EULA (error WIX7015),
@@ -91,41 +110,59 @@ jobs:
       - name: Build MSI
         shell: pwsh
         run: |
-          $v = "${{ github.ref_name }}".TrimStart("v")
-          wix build build/argus-agent.wxs -arch x64 -b build -o "argus-agent_${v}_windows_amd64.msi"
+          $v = "${{ needs.goreleaser.outputs.version }}"
+          Expand-Archive "dl/argus-agent_${v}_windows_x86_64.zip" -DestinationPath bin
+          ./packaging/windows/build-msi.ps1 -Version ($v -split '-')[0] -Exe bin/argus-agent.exe -OutFile "argus-agent_${v}_windows_x86_64.msi"
+
+      - name: Install the MSI and check the service runs
+        shell: pwsh
+        run: ./packaging/windows/test-msi.ps1 -Msi (Get-Item argus-agent_*_windows_x86_64.msi).FullName
+
+      - name: Keep the MSI (rehearsal)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-msi
+          path: argus-agent_*.msi
+          if-no-files-found: error
 
       - name: Install cosign
+        if: github.ref_type == 'tag'
         uses: sigstore/cosign-installer@v3
 
       - name: Sign and upload the MSI
+        if: github.ref_type == 'tag'
         shell: pwsh
         run: |
-          $msi = (Get-ChildItem argus-agent_*_windows_amd64.msi | Select-Object -First 1).Name
+          $PSNativeCommandUseErrorActionPreference = $true
+          $msi = (Get-ChildItem argus-agent_*_windows_x86_64.msi | Select-Object -First 1).Name
           cosign sign-blob --yes --output-signature "$msi.sig" --output-certificate "$msi.pem" "$msi"
           gh release upload ${{ github.ref_name }} "$msi" "$msi.sig" "$msi.pem" --repo ${{ github.repository }} --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   macos-installer:
-    runs-on: macos-latest
+    # pkgbuild only repackages binaries goreleaser already built, so the host
+    # architecture is irrelevant. The Intel pool avoids the arm64 capacity limits
+    # that left the v1.3.0 job without a runner. GitHub supports this label until
+    # autumn 2027.
+    runs-on: macos-15-intel
     needs: goreleaser
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download macOS archives from the draft release
-        run: gh release download ${{ github.ref_name }} --repo ${{ github.repository }} -p "argus-agent_*_darwin_*.tar.gz" -D dl
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: archives
+          path: dl
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@v3
-
-      - name: Build unsigned macOS .pkg installers and sign with cosign
+      - name: Build unsigned macOS .pkg installers
         run: |
           set -euo pipefail
-          v="${GITHUB_REF_NAME#v}"
-          for arch in amd64 arm64; do
-            tarball=$(ls dl/argus-agent_*_darwin_${arch}.tar.gz | head -n 1)
+          v="${{ needs.goreleaser.outputs.version }}"
+          for arch in x86_64 arm64; do
+            tarball="dl/argus-agent_${v}_macos_${arch}.tar.gz"
             stage="stage-${arch}"
             root="${stage}/root"
             scripts="${stage}/scripts"
@@ -162,9 +199,28 @@ jobs:
           EOF
             chmod 0755 "${scripts}/postinstall"
 
-            pkg="argus-agent_${v}_darwin_${arch}.pkg"
+            pkg="argus-agent_${v}_macos_${arch}.pkg"
             # Note: Apple Developer Program productsign + notarytool can be added here later to clear Gatekeeper.
             pkgbuild --root "${root}" --scripts "${scripts}" --identifier org.kairos-foundation.argus-agent --version "${v}" "${pkg}"
+          done
+
+      - name: Keep the pkgs (rehearsal)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-pkgs
+          path: argus-agent_*.pkg
+          if-no-files-found: error
+
+      - name: Install cosign
+        if: github.ref_type == 'tag'
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign and upload the pkgs
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          for pkg in argus-agent_*.pkg; do
             cosign sign-blob --yes --output-signature "${pkg}.sig" --output-certificate "${pkg}.pem" "${pkg}"
             gh release upload "${GITHUB_REF_NAME}" "${pkg}" "${pkg}.sig" "${pkg}.pem" --repo "${GITHUB_REPOSITORY}" --clobber
           done

@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
 	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
 
 	"github.com/kairos-dev-kairos-ecl/ArgusSDK/internal/agent"
@@ -34,6 +35,20 @@ func runAgentLifecycle(a *agent.Agent, logger *zap.Logger) error {
 		return a.Run()
 	}
 	return svc.Run(serviceName, &argusService{agent: a, logger: logger})
+}
+
+// reportStartupError records a fatal startup error in the Windows Application
+// event log. A service has no console, and the log file may not be set up yet.
+func reportStartupError(err error) {
+	if isService, svcErr := svc.IsWindowsService(); svcErr != nil || !isService {
+		return
+	}
+	el, openErr := eventlog.Open(serviceName)
+	if openErr != nil {
+		return
+	}
+	defer el.Close()
+	_ = el.Error(1, err.Error())
 }
 
 // argusService adapts the agent lifecycle to the Windows Service Control Manager.
@@ -70,6 +85,7 @@ func (s *argusService) Execute(_ []string, r <-chan svc.ChangeRequest, status ch
 		select {
 		case err := <-startErrCh:
 			s.logger.Error("stopping service due to agent start failure", zap.Error(err))
+			reportStartupError(err)
 			status <- svc.Status{State: svc.StopPending}
 			_ = s.agent.Stop()
 			return false, 1

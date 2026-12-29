@@ -30,20 +30,46 @@ builds:
     goos:
       - windows
       - linux
-      - darwin
-    goarch:
+    goarch: &goarch
       - amd64
       - arm64
+  # Separate build id so macOS-only files can go in the macOS archive alone.
+  - id: argus-agent-macos
+    main: ./cmd/argus-agent
+    binary: argus-agent
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    goos:
+      - darwin
+    goarch: *goarch
 
+# Asset names use the names people recognise: x86_64 (not amd64) for Intel/AMD
+# machines, and macos (not darwin).
 archives:
   - id: default
     ids:
       - argus-agent
-    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ if eq .Arch "amd64" }}x86_64{{ else }}{{ .Arch }}{{ end }}'
     formats: [tar.gz]
     format_overrides:
       - goos: windows
         formats: [zip]
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+      - CHANGELOG.md
+      - config/agent.default.yaml
+      - config/agent.example.yaml
+  - id: macos
+    ids:
+      - argus-agent-macos
+    name_template: '{{ .ProjectName }}_{{ .Version }}_macos_{{ if eq .Arch "amd64" }}x86_64{{ else }}{{ .Arch }}{{ end }}'
+    formats: [tar.gz]
     files:
       - LICENSE
       - NOTICE
@@ -58,6 +84,7 @@ archives:
 nfpms:
   - id: linux-packages
     package_name: argus-agent
+    file_name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ if eq .Arch "amd64" }}x86_64{{ else }}{{ .Arch }}{{ end }}'
     ids:
       - argus-agent
     vendor: Kairos Foundation
@@ -88,6 +115,10 @@ nfpms:
       preinstall: packaging/linux/nfpm/preinstall.sh
       postinstall: packaging/linux/nfpm/postinstall.sh
       preremove: packaging/linux/nfpm/preremove.sh
+
+# Fixed, obviously-not-a-release version for local snapshots and CI rehearsals.
+snapshot:
+  version_template: "0.0.1-rehearsal"
 
 checksum:
   name_template: "checksums.txt"
@@ -123,6 +154,8 @@ release:
     owner: kairos-dev-kairos-ecl
     name: ArgusSDK
   draft: true
+  # Re-running a tag replaces its draft instead of adding a second one.
+  replace_existing_draft: true
   prerelease: auto
 
 changelog:

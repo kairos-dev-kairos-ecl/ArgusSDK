@@ -104,9 +104,11 @@ Download the latest release assets from **[Releases](https://github.com/kairos-d
 
 ### Windows (MSI)
 
+Use the `x86_64` MSI on Intel and AMD PCs. Windows on Arm has a `.zip` only for now.
+
 ```powershell
 # Interactive or silent (MDM / Intune):
-msiexec /i argus-agent_<version>_windows_amd64.msi /quiet
+msiexec /i argus-agent_<version>_windows_x86_64.msi /quiet
 ```
 
 - Installs to `C:\Program Files\ArgusSDK\argus-agent.exe` and registers the `argus-agent` Windows service (`local` mode by default).
@@ -117,10 +119,10 @@ msiexec /i argus-agent_<version>_windows_amd64.msi /quiet
 
 ```bash
 # Debian / Ubuntu
-sudo dpkg -i argus-agent_<version>_linux_amd64.deb
+sudo dpkg -i argus-agent_<version>_linux_x86_64.deb
 
 # RHEL / Fedora / Rocky
-sudo rpm -Uvh argus-agent_<version>_linux_amd64.rpm
+sudo rpm -Uvh argus-agent_<version>_linux_x86_64.rpm
 ```
 
 - Installs `/usr/bin/argus-agent`, creates unprivileged `argus-agent` user, and enables `argus-agent.service` (`CAP_BPF` + `CAP_PERFMON` ambient capabilities, `NoNewPrivileges=true`).
@@ -131,10 +133,10 @@ sudo rpm -Uvh argus-agent_<version>_linux_amd64.rpm
 
 ```bash
 # Option 1: .pkg installer (CLI bypasses Finder Gatekeeper prompt)
-sudo installer -pkg argus-agent_<version>_darwin_arm64.pkg -target /
+sudo installer -pkg argus-agent_<version>_macos_arm64.pkg -target /
 
 # Option 2: .tar.gz archive
-tar -xzf argus-agent_<version>_darwin_arm64.tar.gz
+tar -xzf argus-agent_<version>_macos_arm64.tar.gz
 sudo ./packaging/macos/install.sh
 sudo launchctl load -w /Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist
 ```
