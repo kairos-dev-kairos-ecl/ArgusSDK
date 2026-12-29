@@ -3,7 +3,8 @@
 # Run from the extracted release archive: sudo ./install.sh
 set -e
 
-PREFIX=/usr/local/bin
+# Not /usr/local/bin: Homebrew can make that user-writable, and this runs as root.
+PREFIX=/Library/ArgusSDK
 CONFDIR=/etc/argus-agent
 PLIST=/Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist
 
@@ -13,7 +14,10 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 # Paths are relative to the extracted release archive root.
-install -m 0755 argus-agent "$PREFIX/argus-agent"
+install -d -o root -g wheel -m 0755 "$PREFIX"
+install -o root -g wheel -m 0755 argus-agent "$PREFIX/argus-agent"
+mkdir -p /usr/local/bin
+ln -sf "$PREFIX/argus-agent" /usr/local/bin/argus-agent
 
 mkdir -p "$CONFDIR"
 if [ ! -f "$CONFDIR/agent.yaml" ]; then
@@ -23,25 +27,12 @@ fi
 # Full remote/XDR reference for operators.
 install -m 0644 config/agent.example.yaml "$CONFDIR/agent.example.yaml"
 
-# Ensure dedicated unprivileged service user exists (matching launchd plist UserName).
-if ! id -u _argus-agent >/dev/null 2>&1; then
-    NEXT_UID=450
-    while dscl . -list /Users UniqueID | awk '{print $2}' | grep -qx "$NEXT_UID"; do
-        NEXT_UID=$((NEXT_UID + 1))
-    done
-    dscl . -create /Users/_argus-agent
-    dscl . -create /Users/_argus-agent UserShell /usr/bin/false
-    dscl . -create /Users/_argus-agent RealName "Argus SDK Agent"
-    dscl . -create /Users/_argus-agent UniqueID "$NEXT_UID"
-    dscl . -create /Users/_argus-agent PrimaryGroupID 20
-    dscl . -create /Users/_argus-agent NFSHomeDirectory /var/lib/argus-agent
-fi
-
+# The daemon runs as root. Also resets ownership left by versions up to 1.3.1,
+# which ran as _argus-agent.
 mkdir -p /var/lib/argus-agent /var/log/argus-agent
-chown -R _argus-agent:staff /var/lib/argus-agent /var/log/argus-agent
-# The daemon runs as _argus-agent; nobody else needs to read credentials.
-chown _argus-agent:wheel "$CONFDIR/agent.yaml"
-chmod 0440 "$CONFDIR/agent.yaml"
+chown -R root:wheel "$CONFDIR" /var/lib/argus-agent /var/log/argus-agent
+chmod 0700 /var/lib/argus-agent
+chmod 0600 "$CONFDIR/agent.yaml"
 
 install -m 0644 packaging/macos/org.kairos-foundation.argus-agent.plist "$PLIST"
 

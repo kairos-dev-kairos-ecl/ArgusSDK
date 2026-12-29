@@ -5,12 +5,15 @@
     <key>Label</key>
     <string>org.kairos-foundation.argus-agent</string>
 
+    <!-- Runs as root: macOS shows other accounts only their own connections, so
+         an unprivileged service cannot see which AI tools people use. The binary
+         must therefore stay in a folder only root can write to. -->
     <key>UserName</key>
-    <string>_argus-agent</string>
+    <string>root</string>
 
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/argus-agent</string>
+        <string>/Library/ArgusSDK/argus-agent</string>
         <string>--config</string>
         <string>/etc/argus-agent/agent.yaml</string>
     </array>
