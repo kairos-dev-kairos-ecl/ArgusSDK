@@ -2,7 +2,7 @@
 
 This document describes the internal architecture, platform collectors, OTLP GenAI/MCP ingestion, OCSF v1.3.0 mapping, and resilient delivery pipeline of `argus-agent`.
 
-![ArgusSDK Architecture Overview](assets/architecture-overview.png)
+See the [README](../README.md#architecture) for the overview diagram.
 
 ---
 
@@ -52,8 +52,14 @@ Each platform implements `euc.OSCollector` behind OS build tags, sharing a unifi
 | Platform | Cloud-AI Detection | Local-Inference Detection | Process Attribution | Privilege / Degradation |
 |---|---|---|---|---|
 | **Windows** (`windows.go`) | Real-time ETW `Microsoft-Windows-DNS-Client` (Event ID `3006`) + `Kernel-Network` | `gopsutil` TCP table poll (5s) with 30s cross-poll dedup | `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `QueryFullProcessImageNameW` | `Performance Log Users` for ETW; degrades to `gopsutil` local-port polling if denied |
-| **Linux** (`linux.go`, `linux_dns.go`) | `eBPF` kprobes (`tcp_v4_connect`, `tcp_v6_connect`) + optional `AF_PACKET` DNS query sniffer + `dnsCache` IP→host map + `gopsutil` `ESTABLISHED` fallback | `gopsutil` TCP table poll (2s) + loopback-gated eBPF port check | eBPF `bpf_get_current_comm` + `gopsutil/v4/process` PID lookup | `CAP_BPF` + `CAP_PERFMON` (optional `CAP_NET_RAW` for DNS sniffer); degrades cleanly to `dnsCache` + `gopsutil` |
-| **macOS** (`darwin.go`) | `dnsCache` IP→host map + `gopsutil` `ESTABLISHED` TCP table poll (2s) | `gopsutil` `LISTEN` / loopback `ESTABLISHED` poll (2s) | `gopsutil/v4/process` PID lookup | Zero root / zero entitlements required |
+| **Linux** (`linux.go`, `linux_dns.go`) | `dnsCache` IP→host map + `gopsutil` `ESTABLISHED` TCP table poll (2s) + optional `AF_PACKET` DNS query sniffer | `gopsutil` TCP table poll (2s) | `gopsutil/v4/process` PID lookup; usually blank for other users' processes | None required; `CAP_NET_RAW` enables the DNS sniffer |
+| **macOS** (`darwin.go`) | `dnsCache` IP→host map + `gopsutil` `ESTABLISHED` TCP table poll (2s) | `gopsutil` `LISTEN` / loopback `ESTABLISHED` poll (2s) | `gopsutil/v4/process` PID lookup | Runs without root, but then sees only its own user's connections |
+
+**Linux eBPF is not active yet.** The code to load `tcp_v4_connect`/`tcp_v6_connect`
+kprobes exists, but the committed object files (`tcpconnect_bpfel.o`,
+`tcpconnect_bpfeb.o`) are placeholders with no program in them. Loading fails, the
+agent logs a warning and sets `argus_euc_degraded` to 1, and the polling path above does
+the work. Enabling it means compiling `bpf/tcpconnect.c` with `bpf2go`.
 
 ---
 
@@ -73,8 +79,6 @@ Raw prompts and completions are deliberately excluded from extracted `ContextJSO
 ---
 
 ## 3. OCSF v1.3.0 Normalization (`internal/ocsf/`)
-
-![ArgusSDK Data Workflow](assets/data-workflow.png)
 
 | Signal Source / Layer | OCSF Class UID & Name | Key Mapped Fields |
 |---|---|---|
@@ -124,6 +128,8 @@ sequenceDiagram
 ```
 
 - **Startup resilience:** If a configured SIEM is temporarily unreachable at startup (transient dial/HTTP error), the agent still starts, keeps the connector registered, buffers signals to the disk WAL, and retries `Connect` in the background every 10s. Static configuration errors (missing endpoint/token/topic) fail fast.
+- **Buffer limit:** the WAL holds up to `buffer.max_size_mb` (256 by default). Past that the oldest segment is dropped and counted in `argus_buffer_dropped_batches`.
+- **Config errors:** a config file that is unreadable or not valid YAML stops the agent with an error. On Windows it is also written to the Application event log.
 
 ---
 

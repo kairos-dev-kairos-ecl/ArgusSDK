@@ -8,8 +8,9 @@ test, and submit changes.
 - **Go 1.26.1+** (matches `go.mod`; the Docker build pins the same toolchain).
 - **Docker** — only for integration tests (`make test-int`).
 - **buf** — only if you regenerate gRPC stubs (`make proto`).
-- A C toolchain is **not** required for normal development. The Linux eBPF
-  objects are precompiled and committed; the agent itself builds with
+- A C toolchain is **not** required for normal development. The committed
+  Linux eBPF objects are placeholders (see
+  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)); the agent itself builds with
   `CGO_ENABLED=0`.
 
 ## Build, test, lint
@@ -36,7 +37,7 @@ matrix (see `.github/workflows/ci.yml`).
 
 ## Project layout
 
-The package boundaries are described in the [README](README.md#directory-structure).
+The package boundaries are described in the [README](README.md#repository-layout).
 A few conventions worth knowing:
 
 - **`internal/`** is private to the agent. The only public surface is

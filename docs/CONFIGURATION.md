@@ -32,6 +32,12 @@ on Windows use `Restart-Service`.
 A full annotated reference ships as `agent.example.yaml` (and is installed next
 to your config); the safe local-mode default is `agent.default.yaml`.
 
+On Windows, put paths in **single quotes** (`'C:\ProgramData\...'`). In double quotes
+YAML treats `\` as an escape character, and the agent stops with a config error.
+
+The service account must be able to read the file. If you replace it on Linux, keep
+`root:argus-agent` and mode `0640`; on macOS, keep the owner `_argus-agent`.
+
 ## Defining what to watch — `ingest.euc` (the rules)
 
 ```yaml
@@ -100,8 +106,8 @@ agent:
   # mode: remote also needs: group_id, xdr_endpoint, and auth.install_token (first run)
 
 buffer:
-  dir: "/var/lib/argus-agent/buffer"
-  max_size_mb: 256
+  dir: "/var/lib/argus-agent/buffer"   # the Linux/macOS default; Windows: C:\ProgramData\argus-agent\buffer
+  max_size_mb: 256         # past this, the oldest events are dropped
   flush_interval: "5s"
   drain_on_reconnect: true
 

@@ -13,18 +13,29 @@ First published build of the 1.3 series; includes everything under 1.3.0 below.
   into `agent.yaml` in double quotes, where `\l` is an invalid YAML escape. The
   agent exited on every start, so setup hung and then reported insufficient
   privileges. The 1.1.1 and 1.2.0 installers contain the same line.
-- **A broken config file is no longer ignored.** The agent now stops and names the
-  file and line, and on Windows reports startup failures to the Application event
+- **The Linux and macOS packages start.** Their config file was readable by root
+  only, but the service runs as its own user.
+- **The disk buffer works with the default config.** No buffer folder was set, so
+  events were lost while an output was down. It now defaults to
+  `/var/lib/argus-agent/buffer` or `C:\ProgramData\argus-agent\buffer`.
+- **A broken or unreadable config file is no longer ignored.** The agent now stops
+  and names the file, and on Windows reports startup failures to the Application event
   log. A missing file is still tolerated.
 - macOS helper files no longer ship in the Windows and Linux archives.
 
 ### Changed
 - **Release files are renamed:** `x86_64` instead of `amd64`, and `macos` instead
   of `darwin`. Update any download scripts.
-- CI and the release workflow now install the MSI, check the service is healthy,
-  and uninstall it before anything ships.
+- The release workflow now installs the MSI, `.deb` and Intel macOS `.pkg` and checks
+  the service and disk buffer. CI does the same for the MSI on every push.
 - Releases can be rehearsed without publishing. See
   [docs/RELEASING.md](docs/RELEASING.md).
+
+### Known limitations
+- **macOS:** the packaged service cannot see other users' connections, so it does not
+  detect their AI tools. OTLP telemetry works.
+- **Linux:** the eBPF program is a placeholder and never loads. Detection polls the
+  connection table instead, and process names are usually blank.
 
 ### Upgrading on Windows from 1.1.1 or 1.2.0
 The installer keeps an existing `agent.yaml`, which may still contain the broken
@@ -33,16 +44,16 @@ use single quotes: `file: 'C:\ProgramData\argus-agent\logs\agent.log'`.
 
 ## [1.3.0] — 2026-12-25 (not published)
 
-Tagged, but never published because its Windows installer did not work.
+Tagged, but never published because its installers did not work.
 
 ### Added
 - **OpenTelemetry GenAI and MCP spans** over OTLP/HTTP JSON (`POST /v1/traces`),
   listening on `127.0.0.1:4318` in the default config.
-- **Cloud-AI detection by name on Linux and macOS.** Linux adds a DNS sniffer
-  alongside eBPF; both platforms match connections against a cache of AI-service
-  addresses. Covered by unit tests, not yet verified on live machines.
+- **Cloud-AI detection by name on Linux and macOS.** Both match
+  connections against a cache of AI-service addresses; Linux can also sniff DNS if
+  given `CAP_NET_RAW`. See the 1.3.1 limitations.
 - **Linux and macOS packages are back:** `.deb`, `.rpm`, `.tar.gz`, and an unsigned
-  macOS `.pkg`. CI builds them but does not install them.
+  macOS `.pkg`.
 - Metrics for the disk buffer and for degraded endpoint detection.
 - Syslog RFC 5424 headers (`rfc5424`), Kafka compression codecs, more Elastic ECS
   fields, and `${VAR}` expansion for secrets in `auth` settings.
