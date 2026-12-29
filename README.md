@@ -82,15 +82,15 @@ See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for the full layer-by-layer
 | **Process attribution** | ✅ PID lookup | ⚠️ Usually blank for other users' processes | ✅ PID lookup |
 | **OTel GenAI & MCP telemetry** (`POST /v1/traces`) | ✅ | ✅ | ✅ |
 | **SIEM outputs (WAL-buffered)** | Kafka, Splunk HEC, Elastic, Syslog | Kafka, Splunk HEC, Elastic, Syslog | Kafka, Splunk HEC, Elastic, Syslog |
-| **Release packages** | `.zip` + `.msi` | `.tar.gz`, `.deb`, `.rpm` | `.tar.gz` + `.pkg` (unsigned) |
+| **Release packages** | `.zip` + `.msi` | `.tar.gz`, `.deb`, `.rpm` | `.tar.gz` + `.pkg` (unsigned), Apple silicon only |
 | **Supply-chain provenance** | `cosign` + SLSA | `cosign` + SLSA | `cosign` + SLSA |
 
 ### How this is tested
 
-Every release installs the Windows MSI, the Linux `.deb` and the Intel macOS `.pkg` on a
+Every release installs the Windows MSI, the Linux `.deb` and the macOS `.pkg` on a
 clean machine, then checks that the service is healthy and saves events to disk while
 its output is down. The Linux and macOS checks also try to detect AI use by another
-user. The `.rpm`, the Arm packages and upgrades from older versions are built but not
+user. The `.rpm`, the Arm packages for Windows and Linux, and upgrades from older versions are built but not
 install-tested.
 
 ### Current Limitations (Transparent Status)
@@ -137,6 +137,8 @@ sudo rpm -Uvh argus-agent_<version>_linux_x86_64.rpm
 - Apply changes: `sudo systemctl restart argus-agent` (or `sudo systemctl reload argus-agent` for bounded SIGHUP hot-reload of EUC watch lists and log level).
 
 ### macOS (`.pkg` or `.tar.gz`)
+
+Needs a Mac with Apple silicon (M1 or later). Intel Macs are not supported.
 
 ```bash
 # Option 1: .pkg installer (CLI bypasses Finder Gatekeeper prompt)

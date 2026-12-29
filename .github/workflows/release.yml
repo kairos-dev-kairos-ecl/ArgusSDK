@@ -147,11 +147,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   macos-installer:
-    # pkgbuild only repackages binaries goreleaser already built, so the host
-    # architecture is irrelevant. The Intel pool avoids the arm64 capacity limits
-    # that left the v1.3.0 job without a runner. GitHub supports this label until
-    # autumn 2027.
-    runs-on: macos-15-intel
+    # Apple silicon, so the arm64 package can be installed and tested. If GitHub
+    # has no machine free it cancels the job; re-run the failed job to finish.
+    runs-on: macos-15
     needs: goreleaser
     timeout-minutes: 20
     steps:
@@ -166,20 +164,19 @@ jobs:
         run: |
           set -euo pipefail
           v="${{ needs.goreleaser.outputs.version }}"
-          for arch in x86_64 arm64; do
-            tarball="dl/argus-agent_${v}_macos_${arch}.tar.gz"
-            stage="stage-${arch}"
-            root="${stage}/root"
-            scripts="${stage}/scripts"
-            mkdir -p "${root}/Library/ArgusSDK" "${root}/usr/local/bin" "${root}/etc/argus-agent" "${root}/Library/LaunchDaemons" "${scripts}"
-            tar -xzf "${tarball}" -C "${stage}"
-            install -m 0755 "${stage}/argus-agent" "${root}/Library/ArgusSDK/argus-agent"
-            ln -s /Library/ArgusSDK/argus-agent "${root}/usr/local/bin/argus-agent"
-            install -m 0644 config/agent.default.yaml "${root}/etc/argus-agent/agent.example.default.yaml"
-            install -m 0644 config/agent.example.yaml "${root}/etc/argus-agent/agent.example.yaml"
-            install -m 0644 packaging/macos/org.kairos-foundation.argus-agent.plist "${root}/Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist"
+          tarball="dl/argus-agent_${v}_macos_arm64.tar.gz"
+          stage=stage
+          root="${stage}/root"
+          scripts="${stage}/scripts"
+          mkdir -p "${root}/Library/ArgusSDK" "${root}/usr/local/bin" "${root}/etc/argus-agent" "${root}/Library/LaunchDaemons" "${scripts}"
+          tar -xzf "${tarball}" -C "${stage}"
+          install -m 0755 "${stage}/argus-agent" "${root}/Library/ArgusSDK/argus-agent"
+          ln -s /Library/ArgusSDK/argus-agent "${root}/usr/local/bin/argus-agent"
+          install -m 0644 config/agent.default.yaml "${root}/etc/argus-agent/agent.example.default.yaml"
+          install -m 0644 config/agent.example.yaml "${root}/etc/argus-agent/agent.example.yaml"
+          install -m 0644 packaging/macos/org.kairos-foundation.argus-agent.plist "${root}/Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist"
 
-            cat > "${scripts}/postinstall" <<'EOF'
+          cat > "${scripts}/postinstall" <<'EOF'
           #!/bin/sh
           set -e
           if [ ! -f /etc/argus-agent/agent.yaml ]; then
@@ -193,16 +190,22 @@ jobs:
           launchctl unload /Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist 2>/dev/null || true
           launchctl load -w /Library/LaunchDaemons/org.kairos-foundation.argus-agent.plist || true
           EOF
-            chmod 0755 "${scripts}/postinstall"
+          cat > "${scripts}/preinstall" <<'EOF'
+          #!/bin/sh
+          if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]; then
+              echo "argus-agent needs a Mac with Apple silicon" >&2
+              exit 1
+          fi
+          EOF
+          chmod 0755 "${scripts}/preinstall" "${scripts}/postinstall"
 
-            pkg="argus-agent_${v}_macos_${arch}.pkg"
-            # Note: Apple Developer Program productsign + notarytool can be added here later to clear Gatekeeper.
-            pkgbuild --root "${root}" --scripts "${scripts}" --identifier org.kairos-foundation.argus-agent --version "${v}" "${pkg}"
-          done
+          pkg="argus-agent_${v}_macos_arm64.pkg"
+          # Note: Apple Developer Program productsign + notarytool can be added here later to clear Gatekeeper.
+          pkgbuild --root "${root}" --scripts "${scripts}" --identifier org.kairos-foundation.argus-agent --version "${v}" "${pkg}"
 
       - name: Install the .pkg and check the service runs
         run: |
-          sudo installer -pkg argus-agent_*_macos_x86_64.pkg -target /
+          sudo installer -pkg argus-agent_*_macos_arm64.pkg -target /
           sudo sh packaging/test-service.sh root
 
       - name: Keep the pkgs (rehearsal)

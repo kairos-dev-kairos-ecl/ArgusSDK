@@ -12,7 +12,7 @@ git push origin v1.3.1
 ## Rehearse first
 
 Pushing a `release-rehearsal/**` branch runs the same workflow without signing,
-attesting or creating a release. It installs and tests the MSI, `.deb` and Intel
+attesting or creating a release. It installs and tests the MSI, `.deb` and
 `.pkg`, and leaves every package as a workflow artifact:
 
 ```bash
@@ -21,6 +21,9 @@ git push origin HEAD:release-rehearsal/v1.3.1
 
 A rehearsal does not exercise cosign, provenance or the upload to the release.
 
+If GitHub has no Mac free, it cancels the `macos-installer` job. Re-run the failed
+job from the Actions page; the other packages are kept.
+
 ## What gets produced
 
 | Artifact | Platforms |
@@ -28,8 +31,8 @@ A rehearsal does not exercise cosign, provenance or the upload to the release.
 | `.msi` installer (+ cosign `.sig`/`.pem`) | Windows x86_64 |
 | `.zip` archive | Windows x86_64, arm64 |
 | `.deb` / `.rpm` packages (systemd unit + default config + service user) | Linux x86_64, arm64 |
-| `.pkg` installer, no Apple signature (+ cosign `.sig`/`.pem`) | macOS x86_64, arm64 |
-| `.tar.gz` archives (macOS ones include the install scripts) | Linux, macOS x86_64, arm64 |
+| `.pkg` installer, no Apple signature (+ cosign `.sig`/`.pem`) | macOS arm64 |
+| `.tar.gz` archives (macOS one includes the install scripts) | Linux x86_64, arm64; macOS arm64 |
 | `checksums.txt` (+ cosign `.sig`/`.pem`) | archives, `.deb`, `.rpm` |
 
 No container image is published; build one from the `Dockerfile` if you need it.

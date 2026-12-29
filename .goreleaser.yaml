@@ -30,7 +30,7 @@ builds:
     goos:
       - windows
       - linux
-    goarch: &goarch
+    goarch:
       - amd64
       - arm64
   # Separate build id so macOS-only files can go in the macOS archive alone.
@@ -45,7 +45,8 @@ builds:
       - -s -w -X main.version={{ .Version }}
     goos:
       - darwin
-    goarch: *goarch
+    goarch: # Apple silicon only
+      - arm64
 
 # Asset names use the names people recognise: x86_64 (not amd64) for Intel/AMD
 # machines, and macos (not darwin).
@@ -68,7 +69,7 @@ archives:
   - id: macos
     ids:
       - argus-agent-macos
-    name_template: '{{ .ProjectName }}_{{ .Version }}_macos_{{ if eq .Arch "amd64" }}x86_64{{ else }}{{ .Arch }}{{ end }}'
+    name_template: '{{ .ProjectName }}_{{ .Version }}_macos_{{ .Arch }}'
     formats: [tar.gz]
     files:
       - LICENSE

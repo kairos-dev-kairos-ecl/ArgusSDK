@@ -13,6 +13,11 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]; then
+    echo "argus-agent needs a Mac with Apple silicon" >&2
+    exit 1
+fi
+
 # Paths are relative to the extracted release archive root.
 install -d -o root -g wheel -m 0755 "$PREFIX"
 install -o root -g wheel -m 0755 argus-agent "$PREFIX/argus-agent"

@@ -13,6 +13,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The macOS program moved to `/Library/ArgusSDK`, which only root can change.
   `/usr/local/bin/argus-agent` is now a link to it.
 
+### Removed
+- **Intel Mac packages.** macOS builds are for Apple silicon only, and the installers
+  stop with a message on Intel Macs.
+
 ### Upgrading on macOS
 The unused `_argus-agent` account from 1.3.1 is left in place. To remove it:
 `sudo dscl . -delete /Users/_argus-agent`.
