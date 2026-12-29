@@ -4,6 +4,64 @@ All notable changes to ArgusSDK are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] — 2026-12-29
+
+First published build of the 1.3 series; includes everything under 1.3.0 below.
+
+### Fixed
+- **The Windows MSI installs and starts again.** The installer wrote the log path
+  into `agent.yaml` in double quotes, where `\l` is an invalid YAML escape. The
+  agent exited on every start, so setup hung and then reported insufficient
+  privileges. The 1.1.1 and 1.2.0 installers contain the same line.
+- **A broken config file is no longer ignored.** The agent now stops and names the
+  file and line, and on Windows reports startup failures to the Application event
+  log. A missing file is still tolerated.
+- macOS helper files no longer ship in the Windows and Linux archives.
+
+### Changed
+- **Release files are renamed:** `x86_64` instead of `amd64`, and `macos` instead
+  of `darwin`. Update any download scripts.
+- CI and the release workflow now install the MSI, check the service is healthy,
+  and uninstall it before anything ships.
+- Releases can be rehearsed without publishing. See
+  [docs/RELEASING.md](docs/RELEASING.md).
+
+### Upgrading on Windows from 1.1.1 or 1.2.0
+The installer keeps an existing `agent.yaml`, which may still contain the broken
+line. If the service does not start, change the `file:` line under `logging:` to
+use single quotes: `file: 'C:\ProgramData\argus-agent\logs\agent.log'`.
+
+## [1.3.0] — 2026-12-25 (not published)
+
+Tagged, but never published because its Windows installer did not work.
+
+### Added
+- **OpenTelemetry GenAI and MCP spans** over OTLP/HTTP JSON (`POST /v1/traces`),
+  listening on `127.0.0.1:4318` in the default config.
+- **Cloud-AI detection by name on Linux and macOS.** Linux adds a DNS sniffer
+  alongside eBPF; both platforms match connections against a cache of AI-service
+  addresses. Covered by unit tests, not yet verified on live machines.
+- **Linux and macOS packages are back:** `.deb`, `.rpm`, `.tar.gz`, and an unsigned
+  macOS `.pkg`. CI builds them but does not install them.
+- Metrics for the disk buffer and for degraded endpoint detection.
+- Syslog RFC 5424 headers (`rfc5424`), Kafka compression codecs, more Elastic ECS
+  fields, and `${VAR}` expansion for secrets in `auth` settings.
+
+### Changed
+- **OCSF event classes changed; update SIEM rules that filter on `class_uid`.**
+  `euc.ai_access` is now DNS Activity (4003) and `euc.local_inference` is now
+  Network Activity (4001). `http_request` uses `http_method` and a `url` object,
+  and `metadata.logged_time` is now Unix milliseconds.
+- `/readyz` now reports not ready when an output is unhealthy.
+- Splunk HEC sends the raw signal when `ocsf` is off for that output.
+
+### Fixed
+- Failed deliveries are written to the disk buffer for retry, and an output that is
+  unreachable at startup no longer stops the agent.
+- Reloading the config updates the live watch list and keeps the built-in catalog.
+- Repeated local-inference detections on Windows are de-duplicated and include the
+  process name.
+
 ## [1.2.0] — 2026-06-14
 
 Honesty-first repositioning. No functional code change — this scopes the public
@@ -143,6 +201,8 @@ and forwarding agent for LLM applications and enterprise endpoints.
 - Encrypted-at-rest agent state (AES-256-GCM).
 - Runs as a non-root user in the container image.
 
+[1.3.1]: https://github.com/kairos-dev-kairos-ecl/ArgusSDK/releases/tag/v1.3.1
+[1.3.0]: https://github.com/kairos-dev-kairos-ecl/ArgusSDK/tree/v1.3.0
 [1.2.0]: https://github.com/kairos-dev-kairos-ecl/ArgusSDK/releases/tag/v1.2.0
 [1.1.1]: https://github.com/kairos-dev-kairos-ecl/ArgusSDK/releases/tag/v1.1.1
 [1.1.0]: https://github.com/kairos-dev-kairos-ecl/ArgusSDK/releases/tag/v1.1.0
